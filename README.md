@@ -1,6 +1,6 @@
 # Czech Property Scout
 
-*Reality na mapě – osobní evidence nemovitostí s analýzou vody, záplav a dopravy.*
+*Home – domy, chaty a pozemky na mapě: evidence, týdenní hlídač s tříděním a upřímný AI rozbor.*
 
 > **EN:** Personal real-estate tracker for Czechia. Paste a listing URL from Sreality, Bezrealitky, iDNES Reality or Realingo, and the app saves its details and photos and analyses the surroundings: distance to water, flood zones, train and bus stops, supermarkets, travel time to Prague and Pilsen by car, train and bus, plus an automatic 0–100 score with adjustable weights. Plain PHP and JavaScript, no database or build step, so it runs on cheap shared hosting. MIT licensed.
 
@@ -24,6 +24,14 @@ Vložíte odkaz na inzerát a aplikace načte údaje a fotky a vyhodnotí okolí
 - **Automatické hodnocení 0–100** s rozpisem, proč nemovitost dostala tolik bodů. Váhy kritérií nastavíte šoupátky.
 - **Vlastní hodnocení** hvězdičkami, stav (zajímavý / na prohlídku / zamítnutý), poznámky, filtry a řazení.
 - **Přihlášení** magic linkem poslaným e-mailem; upravovat může jen vlastník. Návštěvníci se mohou dívat, ale nic nezmění.
+
+## Třídírna, týdenní hlídač a AI
+
+- **Přepínač nahoře** filtruje typ: vše, domy, chaty a chalupy, pozemky, byty. Ve filtrech jde zvolit koupi nebo pronájem.
+- **Pozemky mají vlastní hodnocení**: jestli jde podle územního plánu stavět nebo postavit mobilheim, výhled na vodu, klid od silnic a kolejí a plánované koridory. Užitná plocha a garáž se u nich nepočítají.
+- **Třídírna** (tlačítko vlevo nahoře) ukazuje nové nálezy jako karty. Šipka doprava (nebo táhnout doprava) nález uloží na mapu, doleva ho zahodí, nahoru uloží na prohlídku, dolů ho odloží. Klávesa Z vrátí poslední krok. Zahozené se už znovu nenabídnou. Soubor `data.json` ze starého hlídače pozemků jde nahrát tlačítkem „Nahrát soubor“.
+- **Týdenní hlídač** je naplánovaná úloha v aplikaci Claude. Každé pondělí v 11:00 (když je počítač zapnutý a aplikace Claude spuštěná) projde realitní weby podle textu „Co hledám“, nové nabídky ohodnotí a pošle do třídírny. Postup je v [hlidac/HLIDAC.md](hlidac/HLIDAC.md). Do třídírny smí zapisovat jen se stejným klíčem jako `ingest_key` v `config.php`, klíč leží v `hlidac/.klic` (mimo git).
+- **AI rozbor** udělá Claude v pondělní úloze, bez API klíče a bez dalších plateb. Tlačítkem „Chci AI rozbor“ v detailu zařadíte inzerát do fronty. V pondělí ho Claude upřímně ohodnotí (0–10 podle textu „Co hledám“, rizika, otázky na makléře, cena) a z textu inzerátu doplní chybějící údaje (sítě, územní plán, přístup, věcná břemena). Stejně ohodnotí i nálezy ve třídírně, které hodnocení zatím nemají.
 
 ## Instalace (běžný PHP hosting)
 

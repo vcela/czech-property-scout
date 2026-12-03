@@ -44,4 +44,29 @@ assert.equal(score(ideal, { water: 0, river: 0 }).total, 100); // váhy: bez vod
 assert.equal(score({}).total, 0);
 // bez signálu u všech operátorů → 0 bodů za signál
 { const ns = JSON.parse(JSON.stringify(ideal)); ns.geo.signal = { tm: { '4g': 0 }, o2: { '4g': 0 }, vf: { '4g': 0 } }; assert.equal(score(ns).rows.find((x) => x.key === 'signal').pts, 0); }
+
+// typy a pronájem: kategorie má přednost před titulkem
+assert.equal(detectFeatures({ ...base, category: 'Pozemky / Zahrada', title: 'Zahrada s chatou ve svahu' }).type, 'Chata');
+assert.equal(detectFeatures({ ...base, category: 'Pozemek', title: 'Rekreační pozemek 1 096 m²' }).type, 'Pozemek');
+assert.equal(detectFeatures({ ...base, category: 'OTHERS_HUT', title: 'Prodej 30 m²' }).type, 'Chata');
+assert.equal(detectFeatures({ ...base, category: 'LAND_HOUSING', title: 'Prodej' }).type, 'Pozemek');
+assert.equal(detectFeatures({ ...base, category: 'Byty / 2+kk', title: 'x' }).type, 'Byt');
+assert.equal(detectFeatures({ ...base, url: 'https://www.sreality.cz/detail/pronajem/pozemek/zahrada/x/1' }).deal, 'pronájem');
+assert.equal(detectFeatures(base).deal, 'prodej');
+// pozemky: hodnotí se územní plán, výhled a klid, ne užitná plocha ani garáž
+const plot = { landArea: 1600, land: { zoning: 'ok', view: 'výhled', road: 0, rail: false },
+  features: { type: 'Pozemek', electricity: 'ano', water: 'studna' }, geo: ideal.geo };
+assert.equal(score(plot).total, 100);
+assert(!score(plot).rows.some((r) => ['size', 'garage', 'land'].includes(r.key)), 'u pozemku nejsou domovní kritéria');
+const meadow = JSON.parse(JSON.stringify(plot)); meadow.land.zoning = 'ne'; meadow.land.infra = 1;
+assert(score(meadow).total <= score(plot).total - 30, 'nezastavitelná louka u koridoru výrazně níž');
+assert.equal(score(ideal).total, 100, 'domy beze změny');
+// hlídač: převod starého formátu, tipy bez inzerátu se přeskočí
+const Inbox = require('./public/inbox');
+const w = Inbox.fromWatcher({ id: 'ID01', kind: 'pronájem', title: 'Pronájem pozemku', place: 'Županovice', okres: 'Příbram', lat: 49.7, lon: 14.3, area: 1057,
+  price: '5 000 Kč/měs.', rentMonth: 5000, buy: 0, use: 'lze umístit karavan', legal: 'mobil', water: 'výhled', waterNote: 'Slapy', utilities: 'elektřina',
+  praha: 55, plzen: 85, road: 0.1, roadNote: '', railClose: false, infra: 0, infraNote: 'žádný', url: 'https://reality.idnes.cz/x', src: 'iDNES', seen: '2026-11-25', flood: 0.2, floodNote: '' });
+assert.equal(w.deal, 'pronájem'); assert.equal(w.price, 5000); assert.equal(w.lng, 14.3); assert.equal(w.land.zoning, 'mobil'); assert.equal(w.land.infraNote, '');
+assert.equal(detectFeatures({ ...w, params: {} }).type, 'Pozemek');
+assert.equal(Inbox.parse([{ kind: 'tip', legal: 'omezeně', url: 'https://x.cz' }, { url: 'https://y.cz/a', title: 'nový formát' }]).length, 1);
 console.log('OK – všechny kontroly prošly');

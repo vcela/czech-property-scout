@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Reality na mapě</title>
+  <title>Home – reality a pozemky na mapě</title>
   <link rel="stylesheet" href="vendor/fonts/fonts.css">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="style.css">
@@ -13,9 +13,13 @@
   <aside id="sidebar">
     <header class="brand">
       <div class="logo"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/><path class="wave" d="M2 21c2-1.5 4-1.5 6 0s4 1.5 6 0 4-1.5 6 0"/></svg></div>
-      <div class="brand-t"><h1>Reality na mapě</h1><p>voda · vlak · autobus · nákupy · Praha a Plzeň</p></div>
+      <div class="brand-t"><h1>Home</h1><p>domy, chaty a pozemky u vody · mezi Prahou a Plzní</p></div>
       <div id="auth" class="auth"></div>
     </header>
+    <div class="toolbar owner-only">
+      <button type="button" id="inboxBtn" class="inbox-btn" title="Nové nálezy hlídače – roztřídit"><span>Třídírna</span><b></b></button>
+      <button type="button" id="profileBtn" class="ghost-btn" title="Podle tohoto textu hodnotí AI a hledá hlídač">Co hledám</button>
+    </div>
     <form id="loginForm" class="add" hidden>
       <input id="loginPw" type="password" placeholder="Heslo" autocomplete="current-password">
       <input id="loginEmail" type="email" placeholder="Váš e-mail – pošleme odkaz pro přihlášení" autocomplete="email">
@@ -24,15 +28,17 @@
     <button type="button" id="loginSwitch" class="link login-switch" hidden></button>
 
     <form id="addForm" class="add owner-only">
-      <input id="addUrl" type="url" required placeholder="Vložte odkaz na inzerát (Sreality, Bezrealitky, Realingo…)" autocomplete="off">
+      <input id="addUrl" type="url" required placeholder="Vložte odkaz na inzerát (Sreality, Bezrealitky, iDNES…)" autocomplete="off">
       <button type="submit" id="addBtn">Přidat</button>
     </form>
+
+    <nav id="kinds" class="kinds" role="tablist" aria-label="Typ nemovitosti"></nav>
 
     <details id="filters" class="filters">
       <summary><span>Filtry</span><span id="filterCount" class="badge"></span><button type="button" id="resetFilters" class="link">zrušit</button></summary>
       <div class="fgrid">
         <label class="full">Hledat<input id="f_q" type="search" placeholder="obec, text…"></label>
-        <div class="full chips" id="f_type"></div>
+        <label class="full">Nabídka<select id="f_deal"><option value="">koupě i pronájem</option><option value="prodej">jen koupě</option><option value="pronájem">jen pronájem</option></select></label>
         <label>Cena do (mil. Kč)<input id="f_price" type="number" min="0" step="0.5"></label>
         <label>Pozemek od (m²)<input id="f_land" type="number" min="0" step="100"></label>
         <label>Voda do<select id="f_water"><option value="">libovolně</option><option>200</option><option>500</option><option>1000</option><option>2000</option></select></label>
@@ -61,6 +67,7 @@
       <button type="button" id="weightsBtn" class="link owner-only" title="Nastavit, co je pro automatické hodnocení důležité">⚙ váhy</button>
       <select id="sort" title="Řazení">
         <option value="score">Nejlepší automatické hodnocení</option>
+        <option value="ai">Nejlepší podle AI</option>
         <option value="rating">Nejoblíbenější (moje hvězdičky)</option>
         <option value="added">Nejnověji přidané</option>
         <option value="priceAsc">Cena ↑</option>
@@ -99,11 +106,29 @@
   <div id="scorePop" class="score-pop" hidden></div>
   <div id="toast" class="toast" hidden></div>
 
+  <section id="sorter" class="sorter" hidden aria-label="Třídírna nových nálezů">
+    <header class="s-top">
+      <div><b>Třídírna</b><span id="sCount"></span></div>
+      <label class="ghost-btn s-import" title="Nahrát data.json ze starého hlídače nebo soubor s nálezy">Nahrát soubor<input type="file" id="sImport" accept=".json,application/json" hidden></label>
+      <button type="button" id="sClose" class="s-close" title="Zavřít (Esc)">×</button>
+    </header>
+    <div id="sCard" class="s-card"></div>
+    <footer class="s-actions">
+      <button type="button" id="sUndo" class="s-btn small" title="Vrátit poslední (Z)">↺</button>
+      <button type="button" id="sNo" class="s-btn no" title="Zahodit (←)">✕<span>Zahodit</span></button>
+      <button type="button" id="sLater" class="s-btn small" title="Rozhodnu později (↓)">⏷</button>
+      <button type="button" id="sSuper" class="s-btn super" title="Uložit na prohlídku (↑)">★<span>Prohlídka</span></button>
+      <button type="button" id="sYes" class="s-btn yes" title="Uložit na mapu (→)">✓<span>Uložit</span></button>
+    </footer>
+    <p class="s-keys">← zahodit · → uložit · ↑ na prohlídku · ↓ později · Z zpět · klik na fotku = další</p>
+  </section>
+
   <script src="vendor/leaflet/leaflet.js"></script>
   <script src="geo.js"></script>
   <script src="scrape.js"></script>
   <script src="reach.js"></script>
   <script src="score.js"></script>
+  <script src="inbox.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

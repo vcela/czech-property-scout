@@ -3,15 +3,19 @@
 // Výsledek = (body − srážky) / součet kladných vah × 100 → vždy 0–100, ať jsou váhy jakékoli.
 // Běží v prohlížeči i v Node (test.js) – stejný kód.
 (function (root) {
-  const CRITERIA = [ // klíč, popis, výchozí váha, srážka?
+  // klíč, popis, výchozí váha, srážka?, pro koho: h = domy/chaty/byty, p = pozemky (bez údaje = obojí)
+  const CRITERIA = [
     ['water', 'Voda v okolí', 15], ['river', 'Řeka / větší voda', 5], ['flood', 'Záplavy (srážka)', 25, true],
     ['pubPraha', 'Praha vlakem/busem', 15], ['pubPlzen', 'Plzeň vlakem/busem', 10],
     ['carPraha', 'Praha autem', 5], ['carPlzen', 'Plzeň autem', 5],
     ['signal', 'Signál mobilu (nejlepší operátor, 4G)', 8], ['train', 'Vlak blízko', 8], ['bus', 'Autobus blízko', 5], ['shop', 'Supermarket', 5],
-    ['size', 'Velikost stavby (užitná plocha)', 20], ['landSize', 'Velikost pozemku', 10],
-    ['land', 'Vlastní pozemek', 10], ['rented', 'Pronajatý / cizí pozemek (srážka)', 10, true],
-    ['electricity', 'Elektřina', 5], ['waterHome', 'Voda v domě', 5], ['garage', 'Garáž / parkování', 3],
+    ['size', 'Velikost stavby (užitná plocha)', 20, false, 'h'], ['landSize', 'Velikost pozemku', 10],
+    ['land', 'Vlastní pozemek', 10, false, 'h'], ['rented', 'Pronajatý / cizí pozemek (srážka)', 10, true, 'h'],
+    ['electricity', 'Elektřina', 5], ['waterHome', 'Voda v domě / na pozemku', 5], ['garage', 'Garáž / parkování', 3, false, 'h'],
+    ['zoning', 'Pozemek: jde stavět / postavit mobilheim', 25, false, 'p'], ['nobuild', 'Pozemek: nelze stavět ani bydlet (srážka)', 35, true, 'p'], ['view', 'Pozemek: výhled na vodu', 10, false, 'p'],
+    ['quiet', 'Pozemek: klid od silnic a kolejí', 8, false, 'p'], ['infra', 'Plánovaná dálnice / koridor (srážka)', 15, true, 'p'],
   ];
+  const forMode = (c, land) => !c[4] || c[4] === (land ? 'p' : 'h');
   const DEFAULTS = Object.fromEntries(CRITERIA.map(([k, , w]) => [k, w]));
 
   const frac = (v, table) => { // table: [[limit, podíl], …]; první limit, který v splní
@@ -26,10 +30,12 @@
   const isNo = (v) => v === false || NO.includes(v);
   const SIGNAL = ['žádný', 'slabý', 'dostatečný', 'dobrý', 'velmi dobrý', 'výborný'];
   const CAR = [[30, 1], [45, 0.8], [60, 0.6], [90, 0.2]];
+  const ZONING = { ok: ['stavební / rekreace podle ÚP', 1], mobil: ['mobilheim výslovně povolen', 0.75], 'omezeně': ['jen omezeně (zahrada, ověřit ÚP)', 0.4], ne: ['nelze stavět ani bydlet', 0] };
 
   function score(l, weights) {
     const W = { ...DEFAULTS, ...(weights || {}) };
     const g = l.geo || {}, f = l.features || {}, rows = [];
+    const isLand = f.type === 'Pozemek', ld = l.land || {};
     // f: podíl 0–1 (null = údaj chybí); u srážek podíl srážky
     const add = (key, value, fr) => {
       const [, label, , penalty] = CRITERIA.find((c) => c[0] === key);
@@ -60,21 +66,31 @@
     const s = g.shops?.[0];
     add('shop', s ? `${s.name} ${dist(s.dist)}` : null, s ? frac(s.dist, [[2000, 1], [5000, 0.6], [10000, 0.2]]) : null);
 
+    if (isLand) {
+      // údaje z hlídače nebo z AI rozboru inzerátu (l.land); bez nich kritérium = neznámé
+      const z = ZONING[ld.zoning];
+      add('zoning', z ? z[0] : null, z ? z[1] : null);
+      add('view', ld.view || null, ld.view ? (ld.view === 'výhled' ? 1 : ld.view === 'u vody' ? 0.4 : 0) : null);
+      add('quiet', ld.road == null ? null : ld.roadNote || (ld.road <= 0.2 ? 'klidné místo' : 'silnice blízko'),
+        ld.road == null ? null : Math.max(0, 1 - ld.road - (ld.rail ? 0.3 : 0)));
+      if (ld.zoning === 'ne') add('nobuild', 'louka, les nebo zahrada mimo zastavitelné území', 1);
+      if (ld.infra) add('infra', ld.infraNote || 'plánovaná stavba v okolí', ld.infra);
+    }
     const land = f.ownLand;
-    add('land', land === true ? 'ano' : land === false ? 'ne' : land || null, land === true ? 1 : land === false || land === 'jen pod stavbou' ? 0 : null);
+    if (!isLand) add('land', land === true ? 'ano' : land === false ? 'ne' : land || null, land === true ? 1 : land === false || land === 'jen pod stavbou' ? 0 : null);
     // velikost: malá chata (pod ~35 m²) dostane jen zlomek, 120 m² a víc plný počet
-    add('size', l.area ? `${l.area.toLocaleString('cs')} m²` : null, l.area ? frac(-l.area, [[-120, 1], [-90, 0.85], [-70, 0.7], [-50, 0.5], [-35, 0.3], [-25, 0.12]]) : null);
+    if (!isLand) add('size', l.area ? `${l.area.toLocaleString('cs')} m²` : null, l.area ? frac(-l.area, [[-120, 1], [-90, 0.85], [-70, 0.7], [-50, 0.5], [-35, 0.3], [-25, 0.12]]) : null);
     // pozemek „jen pod stavbou“ se nepočítá jako zahrada
     const garden = land === 'jen pod stavbou' ? 0 : l.landArea;
     add('landSize', l.landArea ? `${l.landArea.toLocaleString('cs')} m²${land === 'jen pod stavbou' ? ' (jen pod stavbou)' : ''}` : null,
       l.landArea ? frac(-garden, [[-1500, 1], [-1000, 0.85], [-700, 0.7], [-500, 0.55], [-300, 0.35], [-150, 0.15]]) : null);
-    if (land === false) add('rented', 'pronájem / cizí pozemek', 1);
+    if (land === false && !isLand) add('rented', 'pronájem / cizí pozemek', 1);
     const util = (key, v) => add(key, v === true ? 'ano' : v === false ? 'ne' : v, isYes(v) ? 1 : isNo(v) ? 0 : null);
     util('electricity', f.electricity);
     util('waterHome', f.ownWater ? 'vlastní (studna/vrt)' : f.water);
-    add('garage', f.garage ? 'garáž' : f.parking ? 'parkování' : f.garage === false ? 'ne' : null, f.garage ? 1 : f.parking ? 1 / 3 : f.garage === false ? 0 : null);
+    if (!isLand) add('garage', f.garage ? 'garáž' : f.parking ? 'parkování' : f.garage === false ? 'ne' : null, f.garage ? 1 : f.parking ? 1 / 3 : f.garage === false ? 0 : null);
 
-    const maxPos = CRITERIA.filter((c) => !c[3]).reduce((a, c) => a + (W[c[0]] || 0), 0) || 1;
+    const maxPos = CRITERIA.filter((c) => !c[3] && forMode(c, isLand)).reduce((a, c) => a + (W[c[0]] || 0), 0) || 1;
     const raw = rows.reduce((a, x) => a + (x.pts || 0), 0);
     const total = Math.max(0, Math.min(100, Math.round((raw / maxPos) * 100)));
     return { total, rows, unknown: rows.filter((x) => x.pts == null).length, pending: g.status === 'pending' && !g.updatedAt, maxPos };
@@ -82,6 +98,8 @@
   score.CRITERIA = CRITERIA;
   score.DEFAULTS = DEFAULTS;
   score.SIGNAL = SIGNAL;
+  score.ZONING = ZONING;
+  score.forMode = forMode;
 
   if (typeof module !== 'undefined') module.exports = score; else root.score = score;
 })(this);

@@ -176,17 +176,20 @@ function detectFeatures(l) {
   const p = l.params;
   const join = (a) => (a && a.length ? a.join(', ') : null);
 
-  const typeText = `${l.category} ${l.title}`.toLowerCase();
-  const type = /chalup/.test(typeText) ? 'Chalupa' : /chat|rekrea|cottage/.test(typeText) ? 'Chata'
-    : /pozem|land/.test(typeText) && !/dům|domu|dum|house/.test(typeText) ? 'Pozemek'
-    : /byt|flat|apart/.test(typeText) ? 'Byt' : 'Dům';
+  // kategorie má přednost před titulkem; jen „Zahrada s chatou“ v kategorii pozemků je chata (stavba na něm už stojí)
+  const kindOf = (s) => /chalup/.test(s) ? 'Chalupa' : /chat|cottage|_hut\b/.test(s) ? 'Chata'
+    : /pozem|land|zahrad|louk|parcel/.test(s) && !/dům|domu|house\b/.test(s) ? 'Pozemek'
+    : /rekrea/.test(s) ? 'Chata' : /byt|flat|apart/.test(s) ? 'Byt' : /dům|domu|house|vil/.test(s) ? 'Dům' : null;
+  const byCat = kindOf(String(l.category || '').toLowerCase()), byTitle = kindOf(String(l.title || '').toLowerCase());
+  const type = (byCat === 'Pozemek' && (byTitle === 'Chata' || byTitle === 'Chalupa') ? byTitle : byCat) || byTitle || 'Dům';
+  const deal = /pronáj|pronaj|nájem|\brent|\/měs/.test(`${l.category} ${l.title} ${l.url || ''}`.toLowerCase()) ? 'pronájem' : 'prodej';
 
   const ownWater = has(/studn|vlastní (zdroj )?vod|vrt\b|vrtan/) || (p.water || []).some((w) => /studn|vrt|místní|vlastní/i.test(w));
   const publicWater = has(/vodovod|veřejn\S* vod/) || (p.water || []).some((w) => /vodovod|dálkov|veřejn/i.test(w));
 
   const notOwnLand = has(/pronajat\S*( \S+)? pozem|pozem\S* (je )?(v )?(pronájm|nájm)|cizím pozemku|pozemek není (součástí|v ceně|v majetku)|bez pozemku|pozemek (je )?ve vlastnictví (obce|státu|lesů)/);
   return {
-    type,
+    type, deal,
     // pozemek ≤ plocha stavby → patří jen zastavěná plocha, zahrada/okolí ne (typické u chat na cizím pozemku)
     ownLand: notOwnLand ? false : l.landArea > 0 && l.area && l.landArea <= l.area * 1.1 ? 'jen pod stavbou' : l.landArea > 0 || has(/vlastní(m)? pozem|pozemek o (výměře|rozloze)|pozemek \d/) ? true : null,
     garage: p.garage ?? (has(/bez garáž|garáž (není|chybí)/) ? false : has(/garáž/) ? true : null),

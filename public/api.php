@@ -58,6 +58,8 @@ function is_owner(): bool {
   if ($ok) set_session_cookie($sid);
   return $ok;
 }
+const STATUSES = ['nový' => 1, 'zajímavý' => 1, 'prohlídka' => 1, 'zamítnutý' => 1];
+function require_owner_read(): void { if (!is_owner()) fail('Pro třídírnu se přihlaste', 401); }
 function require_owner(): void {
   if (!is_owner()) fail('Pro úpravy se přihlaste', 401);
   if (($_SERVER['HTTP_X_RM'] ?? '') !== '1') fail('Chybí hlavička', 400); // ochrana proti CSRF z cizích stránek
@@ -120,6 +122,114 @@ function backup(): void { // denní záloha inzerátů (posledních 30 dní)
   foreach (array_slice(array_reverse(glob("$bk/listings-*.json") ?: []), 30) as $old) unlink($old);
 }
 
+// --- třídírna (inbox): kandidáti od hlídače čekající na rozhodnutí uložit / zahodit ---
+function try_canonical(string $u): ?string {
+  $p = parse_url(trim($u));
+  if (!$p || !in_array($p['scheme'] ?? '', ['http', 'https'], true) || empty($p['host'])) return null;
+  $keepQuery = !preg_match('/sreality|bezrealitky|realingo/', $p['host']);
+  return $p['scheme'] . '://' . $p['host'] . ($p['path'] ?? '/') . ($keepQuery && isset($p['query']) ? '?' . $p['query'] : '');
+}
+function known_urls(): array { // vše, co už uživatel viděl: uložené, čekající i zahozené
+  $k = [];
+  foreach (jread('listings', []) as $l) $k[$l['url']] = 'uloženo';
+  foreach (jread('inbox', []) as $c) $k[$c['url']] = 've třídírně';
+  foreach (jread('rejected', []) as $u => $_) $k[$u] = 'zahozeno';
+  return $k;
+}
+// data z hlídače jsou cizí vstup → jen známá pole se správným typem a rozumnou délkou
+function clean_candidate(array $c): ?array {
+  $url = try_canonical((string)($c['url'] ?? ''));
+  if (!$url) return null;
+  $str = fn($v, int $max = 300) => is_scalar($v) ? mb_substr(trim((string)$v), 0, $max) : '';
+  $num = fn($v) => is_numeric($v) && $v >= 0 ? +$v : null;
+  $out = [
+    'url' => $url, 'title' => $str($c['title'] ?? '') ?: $url, 'category' => $str($c['category'] ?? '', 80),
+    'deal' => ($c['deal'] ?? '') === 'pronájem' ? 'pronájem' : 'prodej',
+    'price' => $num($c['price'] ?? null), 'priceText' => $str($c['priceText'] ?? '', 80),
+    'area' => $num($c['area'] ?? null), 'landArea' => $num($c['landArea'] ?? null),
+    'address' => $str($c['address'] ?? ''), 'city' => $str($c['city'] ?? '', 120),
+    'lat' => is_numeric($c['lat'] ?? null) && $c['lat'] > 48 && $c['lat'] < 51.2 ? +$c['lat'] : null,
+    'lng' => is_numeric($c['lng'] ?? null) && $c['lng'] > 12 && $c['lng'] < 19 ? +$c['lng'] : null,
+    'locPrecision' => $str($c['locPrecision'] ?? '', 60),
+    'description' => $str($c['description'] ?? '', 20000), 'source' => $str($c['source'] ?? '', 60),
+    'images' => array_values(array_filter(array_slice((array)($c['images'] ?? []), 0, 30), fn($u) => is_string($u) && try_canonical($u))),
+    'foundAt' => $str($c['foundAt'] ?? '', 30) ?: date('Y-m-d'),
+  ];
+  if (!$out['lat'] || !$out['lng']) $out['lat'] = $out['lng'] = null;
+  if (is_array($c['land'] ?? null)) {
+    $L = $c['land'];
+    $out['land'] = [
+      'zoning' => in_array($L['zoning'] ?? null, ['ok', 'mobil', 'omezeně', 'ne'], true) ? $L['zoning'] : null,
+      'view' => in_array($L['view'] ?? null, ['výhled', 'u vody', 'do 500 m', 'do 2 km', 'ne'], true) ? $L['view'] : null,
+      'road' => is_numeric($L['road'] ?? null) ? max(0, min(1, +$L['road'])) : null,
+      'rail' => !empty($L['rail']), 'infra' => is_numeric($L['infra'] ?? null) ? max(0, min(1, +$L['infra'])) : 0,
+      'flood' => is_numeric($L['flood'] ?? null) ? max(0, min(1, +$L['flood'])) : null,
+      'praha' => $num($L['praha'] ?? null), 'plzen' => $num($L['plzen'] ?? null),
+    ];
+    foreach (['use', 'utilities', 'waterNote', 'roadNote', 'infraNote', 'floodNote'] as $k) $out['land'][$k] = $str($L[$k] ?? '');
+  }
+  if (is_array($c['ai'] ?? null)) $out['ai'] = clean_ai($c['ai'], $str($c['ai']['model'] ?? '', 60) ?: 'Claude (hlídač)');
+  return $out;
+}
+function clean_ai(array $a, string $model): array {
+  $list = fn($v) => array_values(array_map(fn($x) => mb_substr((string)$x, 0, 400), array_filter(array_slice((array)$v, 0, 8), 'is_scalar')));
+  $s = fn($v, $m = 1500) => is_scalar($v) ? mb_substr((string)$v, 0, $m) : '';
+  return ['score' => is_numeric($a['score'] ?? null) ? max(0, min(10, (int)round(+$a['score']))) : null,
+    'verdict' => $s($a['verdict'] ?? '', 300), 'summary' => $s($a['summary'] ?? ''), 'priceComment' => $s($a['priceComment'] ?? '', 600),
+    'pros' => $list($a['pros'] ?? []), 'cons' => $list($a['cons'] ?? []), 'redFlags' => $list($a['redFlags'] ?? []), 'questions' => $list($a['questions'] ?? []),
+    'model' => $model, 'at' => date('c')];
+}
+function check_key(): bool { // hlídač (naplánovaná úloha Claude) se prokazuje tajným klíčem z config.php
+  global $CFG;
+  $k = (string)($CFG['ingest_key'] ?? '');
+  $given = (string)($_SERVER['HTTP_X_KEY'] ?? $_GET['key'] ?? '');
+  return strlen($k) >= 20 && hash_equals($k, $given);
+}
+const DEFAULT_PROFILE = "Hledám chatu, chalupu, menší dům, nebo pozemek, kam jde postavit či legálně umístit celoroční mobilheim.\n"
+  . "Kde: mezi Prahou a Plzní a v okolí (Berounka, Sázava, Vltava – Slapy, Orlík, Hracholusky, Kocába, Úslava, Střela).\n"
+  . "Nejdůležitější: blízkost vody, ideálně výhled na vodu ze svahu nad hranicí stoleté vody; mimo záplavová území; klid (žádná dálnice ani trať hned u pozemku).\n"
+  . "Doprava: Praha je důležitější než Plzeň – do 60 min autem i vlakem; Plzeň do 90 min.\n"
+  . "Rozpočet: do 3,5 mil. Kč celkem (u pozemku včetně mobilheimu kolem 1,1 mil. Kč a přípojek).\n"
+  . "U pozemku musí územní plán dovolit stavbu (bydlení B/BV/SV nebo rekreace R); louka, pole, les a nezastavitelná zahrada nemají smysl.\n"
+  . "Pronájem pozemku jen tehdy, když výslovně povoluje mobilheim.";
+
+// --- AI rozbor dělá Claude v týdenní naplánované úloze (bez API klíče): web jen drží frontu a ukládá výsledky ---
+function geo_brief(array $g): ?array { // zhuštěné okolí z oficiálních dat, jen čísla
+  if (empty($g['updatedAt'])) return null;
+  $d = fn($m) => $m === null ? null : ($m < 1000 ? round($m / 10) * 10 . ' m' : number_format($m / 1000, 1, ',', '') . ' km');
+  $pub = fn($k) => min($g['transit'][$k]['train']['total'] ?? INF, $g['transit'][$k]['bus']['total'] ?? INF);
+  $fl = $g['flood'] ?? null;
+  return array_filter([
+    'voda' => isset($g['water']['nearest']) ? $g['water']['nearest']['kind'] . ' ' . $d($g['water']['nearest']['dist']) : null,
+    'reka' => isset($g['water']['river']) ? trim(($g['water']['river']['name'] ?? '') . ' ' . $d($g['water']['river']['dist'])) : null,
+    'zaplavy' => $fl ? (!empty($fl['inside']) ? 'UVNITŘ ' . implode(', ', $fl['inside']) : (!empty($fl['near200']) ? 'do 200 m od ' . implode(', ', $fl['near200']) : 'mimo záplavová území')) : null,
+    'vlak' => isset($g['train']) ? $g['train']['name'] . ' ' . $d($g['train']['dist']) : null,
+    'autobus' => isset($g['bus']) ? $g['bus']['name'] . ' ' . $d($g['bus']['dist']) : null,
+    'prahaAutemMin' => $g['drive']['praha']['min'] ?? null, 'plzenAutemMin' => $g['drive']['plzen']['min'] ?? null,
+    'prahaVerejnouMin' => is_finite($pub('praha')) ? $pub('praha') : null, 'plzenVerejnouMin' => is_finite($pub('plzen')) ? $pub('plzen') : null,
+    'supermarket' => isset($g['shops'][0]) ? $g['shops'][0]['name'] . ' ' . $d($g['shops'][0]['dist']) : null,
+  ], fn($v) => $v !== null);
+}
+function ai_context(array $x, bool $inbox): array {
+  $c = array_intersect_key($x, array_flip(['id', 'url', 'title', 'category', 'deal', 'price', 'priceText', 'area', 'landArea', 'address', 'source', 'land', 'params', 'description', 'locPrecision']));
+  return $c + ['inbox' => $inbox, 'okoli' => geo_brief((array)($x['geo'] ?? []))];
+}
+// výsledek rozboru → ai + údaje vyčtené z textu; údaje od hlídače nebo ruční mají přednost, AI doplní jen chybějící
+function apply_ai(array &$x, array $r): void {
+  $x['ai'] = clean_ai((array)($r['ai'] ?? []), mb_substr((string)($r['ai']['model'] ?? 'Claude (týdenní rozbor)'), 0, 60));
+  $f = (array)($r['facts'] ?? []);
+  $facts = [];
+  foreach (['electricity', 'water', 'sewer', 'gas', 'heating', 'condition', 'access', 'easements', 'floodMention'] as $k)
+    if (is_string($f[$k] ?? null) && trim($f[$k]) !== '') $facts[$k] = mb_substr(trim($f[$k]), 0, 300);
+  if (is_bool($f['ownLand'] ?? null)) $facts['ownLand'] = $f['ownLand'];
+  $facts['other'] = array_values(array_map(fn($v) => mb_substr((string)$v, 0, 300), array_slice(array_filter((array)($f['other'] ?? []), 'is_scalar'), 0, 12)));
+  $x['aiFacts'] = $facts;
+  $fill = array_filter(['zoning' => in_array($f['zoning'] ?? null, ['ok', 'mobil', 'omezeně', 'ne'], true) ? $f['zoning'] : null,
+    'view' => in_array($f['waterView'] ?? null, ['výhled', 'u vody', 'do 500 m', 'do 2 km', 'ne'], true) ? $f['waterView'] : null]);
+  $x['land'] = array_merge($fill, array_filter((array)($x['land'] ?? []), fn($v) => $v !== null && $v !== ''));
+  unset($x['aiQueued']);
+}
+
 // =====================================================================
 $a = $_GET['a'] ?? '';
 switch ($a) {
@@ -156,8 +266,15 @@ switch ($a) {
     set_session_cookie($sid);
     out(['ok' => true]);
   case 'settings':
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') { require_owner(); $w = body()['weights'] ?? null; if (!is_array($w)) fail('Chybí váhy'); jupdate('settings', [], function (&$s) use ($w) { $s['weights'] = $w; }); }
-    out(jread('settings', ['weights' => null]));
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+      require_owner(); $b = body();
+      $w = $b['weights'] ?? null; $p = $b['profile'] ?? null;
+      if (!is_array($w) && !is_string($p)) fail('Chybí váhy nebo profil');
+      jupdate('settings', [], function (&$s) use ($w, $p) { if (is_array($w)) $s['weights'] = $w; if (is_string($p)) $s['profile'] = mb_substr(trim($p), 0, 4000); });
+    }
+    $s = jread('settings', []);
+    out(['weights' => $s['weights'] ?? null, 'profile' => $s['profile'] ?? DEFAULT_PROFILE,
+      'inbox' => is_owner() ? count(jread('inbox', [])) : null, 'lastIngest' => is_owner() ? ($s['lastIngest'] ?? null) : null]);
   case 'reach':
     if ($_SERVER['REQUEST_METHOD'] === 'POST') { require_owner(); $d = body(); if (empty($d['cells'])) fail('Prázdná data'); file_put_contents(ST . '/reach.json', json_encode($d)); out(['ok' => true]); }
     out(jread('reach', ['status' => 'none']));
@@ -268,6 +385,105 @@ switch ($a) {
     jupdate('listings', [], function (&$list) use ($id) { $list = array_values(array_filter($list, fn($l) => $l['id'] !== $id)); });
     if (is_dir(IMG . "/$id")) { array_map('unlink', glob(IMG . "/$id/*") ?: []); rmdir(IMG . "/$id"); }
     out(['ok' => true]);
+
+  // ---------- hlídač a třídírna ----------
+  case 'hunt': // podklady pro hlídač: co uživatel hledá a které inzeráty už zná (ty znovu nenabízet)
+    if (!check_key() && !is_owner()) fail('Neplatný klíč', 403);
+    $s = jread('settings', []);
+    out(['profile' => $s['profile'] ?? DEFAULT_PROFILE, 'known' => array_keys(known_urls()), 'inbox' => count(jread('inbox', [])), 'lastIngest' => $s['lastIngest'] ?? null]);
+
+  case 'ingest': // hlídač (klíčem) nebo vlastník (import souboru) přidá kandidáty do třídírny
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('Jen POST', 405);
+    if (!check_key()) require_owner();
+    $b = body();
+    $in = array_slice(array_is_list($b) ? $b : (array)($b['candidates'] ?? []), 0, 300);
+    $known = known_urls();
+    $new = []; $skipped = [];
+    foreach ($in as $c) {
+      $c = is_array($c) ? clean_candidate($c) : null;
+      if (!$c) { $skipped[] = 'neplatný záznam'; continue; }
+      if (isset($known[$c['url']])) { $skipped[] = $known[$c['url']]; continue; }
+      $known[$c['url']] = 've třídírně';
+      $new[] = $c + ['id' => substr(sha1($c['url']), 0, 10), 'addedAt' => date('c')];
+    }
+    if ($new) jupdate('inbox', [], function (&$list) use ($new) { $list = array_merge($list, $new); });
+    jupdate('settings', [], function (&$s) use ($new) { $s['lastIngest'] = ['at' => date('c'), 'added' => count($new)]; });
+    out(['added' => count($new), 'skipped' => array_count_values($skipped)]);
+
+  case 'inbox':
+    require_owner_read();
+    out(jread('inbox', []));
+
+  case 'decide': // rozhodnutí v třídírně: save (uložit na mapu) / reject (zahodit) / later (odložit na konec) / undo (vrátit zahozený)
+    require_owner();
+    $b = body();
+    $id = (string)($b['id'] ?? ''); $act = (string)($b['action'] ?? '');
+    if ($act === 'undo') {
+      $c = jupdate('rejected', [], function (&$r) use ($id) {
+        foreach ($r as $u => $c) if (($c['id'] ?? '') === $id) { unset($r[$u]); return $c; }
+        return null;
+      });
+      if (!$c) fail('Nenalezeno', 404);
+      unset($c['rejectedAt']);
+      jupdate('inbox', [], function (&$list) use ($c) { array_unshift($list, $c); });
+      out(['ok' => true]);
+    }
+    if (!in_array($act, ['save', 'reject', 'later'], true)) fail('Neznámá akce');
+    $c = jupdate('inbox', [], function (&$list) use ($id, $act) {
+      foreach ($list as $i => $c) if ($c['id'] === $id) {
+        array_splice($list, $i, 1);
+        if ($act === 'later') { $c['later'] = date('c'); $list[] = $c; }
+        return $c;
+      }
+      return null;
+    });
+    if (!$c) fail('Kandidát už ve třídírně není', 404);
+    if ($act === 'later') out(['ok' => true]);
+    if ($act === 'reject') {
+      jupdate('rejected', [], function (&$r) use ($c) { $r[$c['url']] = $c + ['rejectedAt' => date('c')]; });
+      out(['ok' => true]);
+    }
+    foreach (jread('listings', []) as $x) if ($x['url'] === $c['url']) out($x);
+    $images = $c['images'] ?? [];
+    unset($c['later']);
+    $l = array_merge($c, ['params' => ['water' => [], 'electricity' => [], 'sewer' => [], 'gas' => [], 'heating' => []],
+      'imagesLocal' => download_images($c['id'], $images, $c['url']), 'addedAt' => date('c'), 'updatedAt' => date('c'),
+      'rating' => max(0, min(5, (int)($b['rating'] ?? 0))), 'status' => isset(STATUSES[$b['status'] ?? '']) ? $b['status'] : 'zajímavý', 'note' => '',
+      'geo' => ['status' => $c['lat'] ? 'pending' : 'nopos']]);
+    backup();
+    jupdate('listings', [], function (&$list) use ($l) { array_unshift($list, $l); });
+    out($l, 201);
+
+  case 'ai': // vlastník zařadí (nebo vyřadí) inzerát do fronty na AI rozbor; rozbor udělá pondělní úloha Claude
+    require_owner();
+    $b = body();
+    $id = (string)($b['id'] ?? ''); $on = !array_key_exists('queue', $b) || $b['queue'];
+    $res = jupdate('listings', [], function (&$list) use ($id, $on) {
+      foreach ($list as &$x) if ($x['id'] === $id) { if ($on) $x['aiQueued'] = date('c'); else unset($x['aiQueued']); return $x; }
+      return null;
+    });
+    $res ? out($res) : fail('Nenalezeno', 404);
+
+  case 'ai_queue': // pro úlohu Claude: co čeká na rozbor (zařazené inzeráty + nálezy ve třídírně bez hodnocení)
+    if (!check_key()) fail('Neplatný klíč', 403);
+    $q = [];
+    foreach (jread('listings', []) as $x) if (!empty($x['aiQueued'])) $q[] = ai_context($x, false);
+    foreach (jread('inbox', []) as $x) if (empty($x['ai'])) $q[] = ai_context($x, true);
+    out(['profile' => jread('settings', [])['profile'] ?? DEFAULT_PROFILE, 'items' => array_slice($q, 0, 60), 'total' => count($q)]);
+
+  case 'ai_result': // pro úlohu Claude: uložit hotové rozbory {results: [{id, inbox, ai: {...}, facts: {...}}]}
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('Jen POST', 405);
+    if (!check_key()) fail('Neplatný klíč', 403);
+    $by = ['listings' => [], 'inbox' => []];
+    foreach (array_slice((array)(body()['results'] ?? []), 0, 100) as $r)
+      if (is_array($r) && is_array($r['ai'] ?? null) && is_string($r['id'] ?? null)) $by[empty($r['inbox']) ? 'listings' : 'inbox'][$r['id']] = $r;
+    $n = 0;
+    foreach ($by as $file => $rs) if ($rs) $n += jupdate($file, [], function (&$list) use ($rs) {
+      $k = 0;
+      foreach ($list as &$x) if (isset($rs[$x['id']])) { apply_ai($x, $rs[$x['id']]); $k++; }
+      return $k;
+    });
+    out(['saved' => $n]);
 
   default: fail('Neznámá akce', 404);
 }

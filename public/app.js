@@ -16,12 +16,17 @@ const ICON = {
   river: '<svg viewBox="0 0 24 24"><path d="M3 6c3 0 3 3 6 3s3-3 6-3 3 3 6 3M3 14c3 0 3 3 6 3s3-3 6-3 3 3 6 3"/></svg>',
 };
 const STATUS = { 'nový': 'Nový', 'zajímavý': 'Zajímavý', 'prohlídka': 'Na prohlídku', 'zamítnutý': 'Zamítnutý' };
-const TYPES = ['Dům', 'Chata', 'Chalupa', 'Pozemek', 'Byt'];
+// přepínač nahoře: skupiny typů (Chata a Chalupa sledujeme dohromady)
+const KINDS = [['all', 'Vše', null], ['house', 'Domy', ['Dům']], ['cottage', 'Chaty a chalupy', ['Chata', 'Chalupa']], ['land', 'Pozemky', ['Pozemek']], ['flat', 'Byty', ['Byt']]];
+const kindOf = (l) => KINDS.find((k) => k[2]?.includes(l.features?.type))?.[0] || 'house';
 const PRAHA = [50.0833, 14.4213];
 
 const fmtDist = (m) => (m == null ? '–' : m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0).replace('.', ',')} km`);
 const fmtPrice = (p) => (p ? `${(p / 1e6).toFixed(p < 1e7 ? 2 : 1).replace('.', ',')} mil. Kč` : 'cena na dotaz');
 const fmtPriceShort = (p) => (p ? `${(p / 1e6).toFixed(1).replace('.', ',')} M` : '?');
+const isRent = (l) => (l.deal || l.features?.deal) === 'pronájem';
+const fmtListPrice = (l) => (isRent(l) ? (l.price ? `${l.price.toLocaleString('cs')} Kč/měs.` : l.priceText || 'nájem na dotaz') : l.price ? fmtPrice(l.price) : l.priceText || fmtPrice(null));
+const fmtPinPrice = (l) => (isRent(l) ? (l.price ? `${l.price < 1e4 ? (l.price / 1e3).toFixed(1).replace('.', ',').replace(',0', '') : Math.round(l.price / 1e3)} tis./m.` : 'nájem') : fmtPriceShort(l.price));
 
 const bestSignal = (g) => (g.signal ? Math.max(...Object.values(g.signal).map((o) => o['4g'] || 0)) : null);
 const pubMin = (g, k) => Math.min(g.transit?.[k]?.train?.total ?? Infinity, g.transit?.[k]?.bus?.total ?? Infinity);
@@ -30,7 +35,8 @@ const fmtMin = (m) => (m == null || m === Infinity ? '–' : m < 60 ? `${m} min`
 let listings = [], selectedId = null, pickMode = false;
 const markerById = {};
 const state = JSON.parse(localStorage.getItem('rm.state') || '{}');
-state.f ||= { hideRejected: true, types: [] };
+state.f ||= { hideRejected: true };
+state.f.kind ||= 'all';
 state.sort ||= 'rating';
 const persist = () => localStorage.setItem('rm.state', JSON.stringify(state));
 
@@ -101,7 +107,7 @@ const markersLayer = L.layerGroup().addTo(map);
 const contextLayer = L.layerGroup().addTo(map);
 
 // ---------- API (api.php na hostingu) ----------
-let owner = false, weights = null, pwLogin = false;
+let owner = false, weights = null, pwLogin = false, profile = '', inboxCount = 0;
 async function call(a, body) {
   const r = await fetch(`api.php?a=${a}`, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RM': '1' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({ error: `Server vrátil neplatnou odpověď (HTTP ${r.status})` }));
@@ -114,12 +120,24 @@ function toast(msg, error = false, ms = 4000) {
   clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), ms);
 }
 // vlastnosti se počítají vždy aktuální logikou z parametrů inzerátu; ruční opravy mají přednost
-const prepare = (l) => { if (l.params) l.features = { ...Scrape.detectFeatures(l), ...(l.featureOverrides || {}) }; return l; };
+// údaje, které AI vyčetla z textu, doplní jen to, co se nepodařilo rozpoznat z parametrů
+const AI_FEATS = ['electricity', 'water', 'sewer', 'gas', 'heating', 'ownLand'];
+const prepare = (l) => {
+  if (!l.params) return l;
+  const f = Scrape.detectFeatures(l), ai = l.aiFacts || {};
+  for (const k of AI_FEATS) if (f[k] == null && ai[k] != null) f[k] = ai[k];
+  if (l.deal) f.deal = l.deal;
+  l.features = { ...f, ...(l.featureOverrides || {}) };
+  return l;
+};
 const sc = (l) => score(l, weights);
 async function load() {
   let me;
-  [listings, me, { weights }] = await Promise.all([call('list'), call('me'), call('settings')]);
+  let st;
+  [listings, me, st] = await Promise.all([call('list'), call('me'), call('settings')]);
   ({ owner, password: pwLogin } = me);
+  ({ weights, profile, inbox: inboxCount } = st);
+  renderInboxBtn();
   listings.forEach(prepare);
   document.body.classList.toggle('owner', owner);
   renderAuth();
@@ -205,8 +223,8 @@ function openWeights() {
   if (!owner) return;
   const W = { ...score.DEFAULTS, ...(weights || {}) };
   const dlg = $('#weights');
-  const rowsHtml = () => score.CRITERIA.map(([k, label, def, pen]) => `
-    <label class="wrow ${pen ? 'pen' : ''}"><span>${label}</span><b id="wv_${k}">${pen ? '−' : ''}${W[k]}</b>
+  const rowsHtml = () => score.CRITERIA.map(([k, label, def, pen, mode]) => `
+    <label class="wrow ${pen ? 'pen' : ''}"><span>${label}${mode ? ` <em>${mode === 'p' ? 'jen pozemky' : 'domy a chaty'}</em>` : ''}</span><b id="wv_${k}">${pen ? '−' : ''}${W[k]}</b>
       <input type="range" min="0" max="${pen ? 50 : 30}" step="1" value="${W[k]}" data-k="${k}"><small>výchozí ${def}</small></label>`).join('');
   dlg.innerHTML = `<div class="wbox"><h3>Váhy automatického hodnocení</h3>
     <p class="hint">Čím vyšší číslo, tím víc kritérium ovlivní výsledek. Hodnocení se vždy přepočítá na 0–100. Změny vidíte hned v seznamu.</p>
@@ -233,25 +251,28 @@ function openWeights() {
 $('#weightsBtn').onclick = openWeights;
 
 // ---------- filtry ----------
-const F = ['q', 'price', 'land', 'water', 'river', 'train', 'bus', 'praha', 'pub', 'shop', 'sig', 'score', 'rating'];
+const F = ['q', 'deal', 'price', 'land', 'water', 'river', 'train', 'bus', 'praha', 'pub', 'shop', 'sig', 'score', 'rating'];
 const C = ['noflood', 'ownLand', 'garage', 'ownWater', 'electricity', 'hideRejected'];
 function initFilters() {
-  $('#f_type').innerHTML = TYPES.map((t) => `<button type="button" class="chip" data-t="${t}">${t}</button>`).join('');
-  $('#f_type').onclick = (e) => {
-    const t = e.target.dataset.t; if (!t) return;
-    state.f.types = state.f.types.includes(t) ? state.f.types.filter((x) => x !== t) : [...state.f.types, t];
-    syncFilters(); render();
+  $('#kinds').onclick = (e) => {
+    const k = e.target.closest('[data-k]')?.dataset.k; if (!k) return;
+    state.f.kind = k; render();
   };
   F.forEach((k) => { const el = $('#f_' + k); el.value = state.f[k] ?? ''; el.oninput = () => { state.f[k] = el.value; render(); }; });
   C.forEach((k) => { const el = $('#f_' + k); el.checked = !!state.f[k]; el.onchange = () => { state.f[k] = el.checked; render(); }; });
   $('#sort').value = state.sort;
   $('#sort').onchange = () => { state.sort = $('#sort').value; render(); };
-  $('#resetFilters').onclick = (e) => { e.preventDefault(); state.f = { hideRejected: true, types: [] }; initFilters(); render(); };
+  $('#resetFilters').onclick = (e) => { e.preventDefault(); state.f = { hideRejected: true, kind: state.f.kind }; initFilters(); render(); };
   syncFilters();
 }
 function syncFilters() {
-  document.querySelectorAll('#f_type .chip').forEach((c) => c.classList.toggle('on', state.f.types.includes(c.dataset.t)));
-  const n = F.filter((k) => state.f[k]).length + C.filter((k) => k !== 'hideRejected' && state.f[k]).length + (state.f.types.length ? 1 : 0);
+  const base = listings.filter((l) => !(state.f.hideRejected && l.status === 'zamítnutý'));
+  $('#kinds').innerHTML = KINDS.map(([k, label]) => {
+    const n = k === 'all' ? base.length : base.filter((l) => kindOf(l) === k).length;
+    return (n || k === 'all' || k === state.f.kind) ? `<button type="button" role="tab" aria-selected="${k === state.f.kind}" data-k="${k}">${label}<small>${n}</small></button>` : '';
+  }).join('');
+  document.body.dataset.kind = state.f.kind;
+  const n = F.filter((k) => state.f[k]).length + C.filter((k) => k !== 'hideRejected' && state.f[k]).length;
   $('#filterCount').textContent = n || '';
 }
 const NO = ['není', 'jen pod stavbou'];
@@ -259,9 +280,10 @@ const yes = (v) => v === true || (typeof v === 'string' && !NO.includes(v));
 function passes(l) {
   const f = state.f, g = l.geo || {}, ft = l.features || {};
   if (f.hideRejected && l.status === 'zamítnutý') return false;
-  if (f.types.length && !f.types.includes(ft.type)) return false;
-  if (f.q && !`${l.title} ${l.address} ${l.city} ${l.description} ${l.note}`.toLowerCase().includes(f.q.toLowerCase())) return false;
-  if (f.price && l.price && l.price > f.price * 1e6) return false;
+  if (f.kind !== 'all' && kindOf(l) !== f.kind) return false;
+  if (f.deal && (isRent(l) ? 'pronájem' : 'prodej') !== f.deal) return false;
+  if (f.q && !`${l.title} ${l.address} ${l.city} ${l.description} ${l.note} ${l.ai?.summary || ''}`.toLowerCase().includes(f.q.toLowerCase())) return false;
+  if (f.price && l.price && !isRent(l) && l.price > f.price * 1e6) return false;
   if (f.land && !(l.landArea >= +f.land)) return false;
   if (f.water && !(g.water?.nearest?.dist <= +f.water)) return false;
   if (f.river && !(g.water?.river?.dist <= +f.river)) return false;
@@ -282,6 +304,7 @@ const SORTS = {
   score: (a, b) => sc(b).total - sc(a).total,
   rating: (a, b) => (b.rating || 0) - (a.rating || 0) || b.addedAt.localeCompare(a.addedAt),
   added: (a, b) => b.addedAt.localeCompare(a.addedAt),
+  ai: (a, b) => (b.ai?.score ?? -1) - (a.ai?.score ?? -1) || sc(b).total - sc(a).total,
   priceAsc: (a, b) => (a.price || INF) - (b.price || INF),
   priceDesc: (a, b) => (b.price || 0) - (a.price || 0),
   water: (a, b) => (a.geo?.water?.nearest?.dist ?? INF) - (b.geo?.water?.nearest?.dist ?? INF),
@@ -338,13 +361,13 @@ function render() {
   $('#list').innerHTML = vis.length ? vis.map((l) => `
     <div class="card ${l.id === selectedId ? 'sel' : ''} ${l.status === 'zamítnutý' ? 'rejected' : ''}" data-id="${l.id}">
       <button class="del" data-del="${l.id}" title="Smazat ze seznamu">${ICON.trash}</button>
-      <div class="thumb" style="background-image:url('${esc(l.imagesLocal?.[0] || '')}')"><span class="type">${esc(l.features?.type || '')}</span>${scoreBadge(l)}</div>
+      <div class="thumb ${l.imagesLocal?.length ? '' : 'noimg'}" style="background-image:url('${esc(l.imagesLocal?.[0] || '')}')"><span class="type">${esc(l.features?.type || '')}${isRent(l) ? ' · nájem' : ''}</span>${scoreBadge(l)}</div>
       <div>
         ${l.rating ? `<span class="stars">${'★'.repeat(l.rating)}</span>` : ''}
         <h3 style="padding-right:${l.rating ? l.rating * 12 + 6 : 0}px">${esc(l.title)}</h3>
-        <div class="price">${fmtPrice(l.price)}</div>
+        <div class="price">${fmtListPrice(l)}${l.ai?.score != null ? `<span class="aiscore" title="${esc('AI: ' + l.ai.verdict)}">AI ${l.ai.score}/10</span>` : ''}${l.aiQueued ? '<span class="aiscore" title="Čeká na pondělní AI rozbor">AI ⏳</span>' : ''}</div>
         <div class="place">${esc(l.address || l.city || '')}${l.landArea ? ` · pozemek ${l.landArea.toLocaleString('cs')} m²` : ''}</div>
-        <div class="metrics">${l.features?.ownLand === false ? `<span class="m noland" title="Podle inzerátu není pozemek ve vlastnictví (např. pronájem)">⚠ bez vlastního pozemku</span>` : l.features?.ownLand === 'jen pod stavbou' ? `<span class="m landwarn" title="Pozemek v inzerátu není větší než stavba – okolní pozemek pravděpodobně není váš">⚠ pozemek jen pod stavbou</span>` : ''}${metricChips(l)}</div>
+        <div class="metrics">${landChips(l)}${l.features?.type !== 'Pozemek' && l.features?.ownLand === false ? `<span class="m noland" title="Podle inzerátu není pozemek ve vlastnictví (např. pronájem)">⚠ bez vlastního pozemku</span>` : l.features?.type !== 'Pozemek' && l.features?.ownLand === 'jen pod stavbou' ? `<span class="m landwarn" title="Pozemek v inzerátu není větší než stavba – okolní pozemek pravděpodobně není váš">⚠ pozemek jen pod stavbou</span>` : ''}${metricChips(l)}</div>
       </div>
     </div>`).join('')
     : listings.length ? '<div class="empty"><b>Nic neodpovídá filtrům</b>Zkuste některý filtr uvolnit.</div>'
@@ -353,9 +376,9 @@ function render() {
   markersLayer.clearLayers();
   for (const l of vis) {
     if (!l.lat) continue;
-    const cls = [l.rating >= 4 ? 'fav' : '', l.status === 'prohlídka' ? 'view' : '', l.status === 'zamítnutý' ? 'rejected' : '', l.geo?.flood?.inside?.length ? 'flood' : '', l.id === selectedId ? 'sel' : ''].join(' ');
+    const cls = [kindOf(l), l.rating >= 4 ? 'fav' : '', l.status === 'prohlídka' ? 'view' : '', l.status === 'zamítnutý' ? 'rejected' : '', l.geo?.flood?.inside?.length ? 'flood' : '', l.id === selectedId ? 'sel' : ''].join(' ');
     const m = L.marker([l.lat, l.lng], {
-      icon: L.divIcon({ className: '', html: `<div class="pin ${cls}">${l.geo?.water?.nearest?.dist <= 300 ? `<i class="wd" title="voda do 300 m">${ICON.water}</i>` : ''}${l.rating >= 4 ? '★ ' : ''}${fmtPriceShort(l.price)}</div>`, iconSize: [0, 0] }),
+      icon: L.divIcon({ className: '', html: `<div class="pin ${cls}">${l.geo?.water?.nearest?.dist <= 300 ? `<i class="wd" title="voda do 300 m">${ICON.water}</i>` : ''}${l.rating >= 4 ? '★ ' : ''}${fmtPinPrice(l)}</div>`, iconSize: [0, 0] }),
       zIndexOffset: l.id === selectedId ? 1000 : l.rating * 10,
     }).on('click', () => select(l.id)).addTo(markersLayer);
     m.bindTooltip(esc(l.title), { direction: 'top', offset: [0, -30] });
@@ -484,18 +507,19 @@ function renderDetail() {
   const ws = g.water || {};
   const transit = `https://www.google.com/maps/dir/?api=1&origin=${l.lat},${l.lng}&destination=${PRAHA}&travelmode=transit`;
   const idos = `https://idos.cz/vlakyautobusy/spojeni/?f=${encodeURIComponent(l.city || '')}&t=${encodeURIComponent('Praha')}`;
-  const perM2 = l.price && l.area ? Math.round(l.price / l.area).toLocaleString('cs') + ' Kč/m²' : '';
+  const m2 = l.features?.type === 'Pozemek' ? l.landArea : l.area;
+  const perM2 = l.price && m2 && !isRent(l) ? Math.round(l.price / m2).toLocaleString('cs') + ' Kč/m²' : '';
 
   el.innerHTML = `
     <button class="d-close" title="Zavřít">×</button>
-    <div class="gallery">
-      <div class="main" style="background-image:url('${esc(imgs[0] || '')}')">${imgs.length ? `<span class="count">${imgs.length} fotek</span>` : ''}</div>
+    ${imgs.length ? `<div class="gallery">
+      <div class="main" style="background-image:url('${esc(imgs[0])}')"><span class="count">${imgs.length} fotek</span></div>
       ${imgs.length > 1 ? `<div class="strip">${imgs.map((s, i) => `<div data-i="${i}" class="${i ? '' : 'on'}" style="background-image:url('${esc(s)}')"></div>`).join('')}</div>` : ''}
-    </div>
+    </div>` : '<div class="d-nophoto"></div>'}
     <div class="d-body">
-      <div class="d-src">${esc(l.source)} · ${esc(l.features?.type || '')}</div>
+      <div class="d-src">${esc(l.source)} · ${esc(l.features?.type || '')}${isRent(l) ? ' · pronájem' : ''}</div>
       <h2>${esc(l.title)}</h2>
-      <div class="d-price">${fmtPrice(l.price)}<small>${perM2}</small></div>
+      <div class="d-price">${fmtListPrice(l)}<small>${perM2}</small></div>
       <div class="d-place">${esc(l.address || l.city || '')} ${l.locPrecision ? `<span class="prec">(poloha: ${esc(String(l.locPrecision).toLowerCase())})</span>` : ''}</div>
       <div class="d-row">
         <div class="rate">${[1, 2, 3, 4, 5].map((n) => `<button data-r="${n}" class="${n <= l.rating ? 'on' : ''}" title="${n} z 5">★</button>`).join('')}</div>
@@ -503,6 +527,8 @@ function renderDetail() {
       </div>
 
       ${(() => { const r = sc(l); return r.pending ? '' : `<h4>Automatické hodnocení <button class="link owner-only" data-weights>upravit váhy</button></h4><div class="score-detail"><span class="score big ${scoreCls(r.total)}">${r.total}</span><div>${scoreRows(r)}</div></div>`; })()}
+
+      ${aiHtml(l)}
 
       <h4>Okolí a doprava ${pending ? '<span class="spin"></span>' : ''}</h4>
       ${g.status === 'nopos' ? '<div class="err">Inzerát neobsahuje polohu. Klikněte na „Upravit polohu“ a označte místo v mapě.</div>' : ''}
@@ -528,9 +554,10 @@ function renderDetail() {
       ${g.errors?.length ? `<div class="err">Část dat se nepodařilo načíst: ${esc(g.errors.join(' · '))} <button class="more owner-only" id="d_regeo">Přepočítat okolí</button></div>` : ''}
 
       <h4>Pozemek a vybavení</h4>
+      ${landHtml(l)}
       <div class="env" style="margin-bottom:8px">
-        ${tile('', '', 'Užitná plocha', l.area ? `${l.area.toLocaleString('cs')} m²` : '–')}
-        ${tile('', '', 'Pozemek', l.landArea ? `${l.landArea.toLocaleString('cs')} m²` : '–')}
+        ${l.features?.type === 'Pozemek' ? '' : tile('', '', 'Užitná plocha', l.area ? `${l.area.toLocaleString('cs')} m²` : '–')}
+        ${tile(l.features?.type === 'Pozemek' ? 'wide' : '', '', 'Pozemek', l.landArea ? `${l.landArea.toLocaleString('cs')} m²` : '–')}
       </div>
       <div class="feats">${featHtml(l)}</div>
       <div class="hint">Údaje jsou z parametrů inzerátu a z popisu. Kliknutím na řádek je opravíte (ano → ne → neuvedeno).</div>
@@ -560,9 +587,11 @@ function renderDetail() {
     cur = +d.dataset.i; main.style.backgroundImage = `url('${imgs[cur]}')`;
     el.querySelectorAll('.strip div').forEach((x) => x.classList.toggle('on', x === d));
   }));
-  main.onclick = () => imgs.length && lightbox(imgs, cur);
+  if (main) main.onclick = () => lightbox(imgs, cur);
   el.querySelector('[data-weights]')?.addEventListener('click', openWeights);
   if (!owner) return; // návštěvník jen prohlíží
+  $('#d_ai')?.addEventListener('click', () => toggleAi(l));
+  el.querySelectorAll('[data-land]').forEach((s) => (s.onchange = () => patch(l, { land: { ...(l.land || {}), [s.dataset.land]: s.value || null } }, true)));
   el.querySelectorAll('.rate button').forEach((b) => (b.onclick = () => patch(l, { rating: +b.dataset.r === l.rating ? 0 : +b.dataset.r })));
   $('#d_status').onchange = (e) => patch(l, { status: e.target.value });
   $('#d_note').onchange = (e) => patch(l, { note: e.target.value }, true);
@@ -688,6 +717,243 @@ $('#r_p').value = state.reach.p; $('#r_z').value = state.reach.z;
 $('#r_on').onchange = (e) => { state.reach.on = e.target.checked; persist(); drawReach(); };
 for (const k of ['p', 'z']) $('#r_' + k).oninput = (e) => { state.reach[k] = +e.target.value; persist(); drawReach(); };
 drawReach();
+
+// ---------- pozemky: územní plán, výhled, klid ----------
+const VIEW = ['výhled', 'u vody', 'do 500 m', 'do 2 km', 'ne'];
+function landChips(l) {
+  const d = l.land;
+  if (l.features?.type !== 'Pozemek' || !d) return '';
+  const z = score.ZONING[d.zoning];
+  return (z ? `<span class="m zone ${d.zoning === 'ne' ? 'bad' : d.zoning === 'omezeně' ? 'meh' : 'ok'}" title="${esc(d.use || '')}">${esc(z[0])}</span>` : '')
+    + (d.view === 'výhled' ? `<span class="m water">${ICON.water} výhled na vodu</span>` : '');
+}
+function landHtml(l) {
+  if (l.features?.type !== 'Pozemek') return '';
+  const d = l.land || {}, dis = owner ? '' : 'disabled';
+  const opt = (vals, cur, labels) => `<option value="">neznámé</option>` + vals.map((v) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(labels ? labels[v] : v)}</option>`).join('');
+  const zl = Object.fromEntries(Object.entries(score.ZONING).map(([k, v]) => [k, v[0]]));
+  return `<div class="landbox">
+    <label>Co jde na pozemku postavit<select data-land="zoning" ${dis}>${opt(Object.keys(score.ZONING), d.zoning, zl)}</select></label>
+    <label>Voda<select data-land="view" ${dis}>${opt(VIEW, d.view)}</select></label>
+    ${d.use ? `<p><b>Využití:</b> ${esc(d.use)}</p>` : ''}${d.utilities ? `<p><b>Sítě:</b> ${esc(d.utilities)}</p>` : ''}
+    ${d.infraNote ? `<p class="warnline"><b>Plány v okolí:</b> ${esc(d.infraNote)}</p>` : ''}
+    <div class="hint">Ověřte na stavebním úřadě regulativy územního plánu pro konkrétní parcelu. Mobilheim, který dlouhodobě stojí, je podle stavebního zákona stavba.</div>
+  </div>`;
+}
+
+// ---------- AI rozbor (Claude) ----------
+function aiBlock(a) {
+  const li = (arr, cls) => (arr?.length ? `<ul class="${cls}">${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+  return `<div class="ai-head"><span class="ai-grade g${Math.round((a.score ?? 0) / 2.5)}">${a.score ?? '?'}<small>/10</small></span><p class="ai-verdict">${esc(a.verdict)}</p></div>
+    ${a.summary ? `<p class="ai-sum">${esc(a.summary)}</p>` : ''}
+    ${a.redFlags?.length ? `<div class="ai-sec flags"><b>Varování</b>${li(a.redFlags)}</div>` : ''}
+    <div class="ai-cols">${a.pros?.length ? `<div class="ai-sec pros"><b>Pro</b>${li(a.pros)}</div>` : ''}${a.cons?.length ? `<div class="ai-sec cons"><b>Proti</b>${li(a.cons)}</div>` : ''}</div>
+    ${a.priceComment ? `<div class="ai-sec"><b>Cena</b><p>${esc(a.priceComment)}</p></div>` : ''}
+    ${a.questions?.length ? `<details class="ai-sec"><summary><b>Na co se zeptat (${a.questions.length})</b></summary>${li(a.questions)}</details>` : ''}`;
+}
+// AI rozbor dělá Claude v pondělní naplánované úloze; tady se jen zařazuje do fronty
+const nextMonday = () => { // úloha běží v pondělí v 11:00
+  const d = new Date(); d.setDate(d.getDate() + (d.getDay() === 1 && d.getHours() < 11 ? 0 : (8 - d.getDay()) % 7 || 7)); return d.toLocaleDateString('cs', { day: 'numeric', month: 'numeric' }); };
+function aiHtml(l) {
+  const a = l.ai, facts = l.aiFacts?.other || [];
+  const btn = l.aiQueued
+    ? `<button class="btn-ai queued owner-only" id="d_ai" title="Kliknutím zrušíte">⏳ Čeká na rozbor v pondělí ${nextMonday()}</button>`
+    : `<button class="btn-ai owner-only" id="d_ai" title="Claude inzerát rozebere při pondělním hledání">${a ? '↻ Rozebrat znovu' : '✦ Chci AI rozbor'}</button>`;
+  if (!a) return `<div class="ai-box empty"><div><b>AI rozbor</b><span>Upřímné hodnocení podle toho, co hledáte, rizika, otázky na makléře a údaje dohledané v textu. Udělá ho Claude při pondělním hledání.</span></div>${btn}</div>`;
+  return `<div class="ai-box"><h4>AI rozbor <span class="hint">${new Date(a.at).toLocaleDateString('cs')}</span>${btn}</h4>${aiBlock(a)}
+    ${facts.length || l.aiFacts?.easements || l.aiFacts?.access ? `<div class="ai-sec facts"><b>Vyčteno z textu</b><ul>${[
+      l.aiFacts.access && `Přístup: ${l.aiFacts.access}`, l.aiFacts.easements && `Břemena: ${l.aiFacts.easements}`, l.aiFacts.condition && `Stav: ${l.aiFacts.condition}`, ...facts,
+    ].filter(Boolean).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}</div>`;
+}
+async function toggleAi(l) {
+  try {
+    upsert(await call('ai', { id: l.id, queue: !l.aiQueued }));
+    toast(l.aiQueued ? 'Zrušeno' : `Zařazeno – Claude ho rozebere v pondělí ${nextMonday()}`, false, 3000);
+  } catch (e) { toast(esc(e.message), true); }
+}
+
+// ---------- co hledám (profil pro AI i hlídač) ----------
+function openProfile() {
+  const dlg = $('#weights');
+  dlg.innerHTML = `<div class="wbox"><h3>Co hledám</h3>
+    <p class="hint">Podle tohoto textu hodnotí AI každý inzerát a týdenní hlídač vybírá, co vám nabídne k roztřídění. Pište normálně, jako byste to říkali makléři.</p>
+    <textarea id="profTxt" rows="12">${esc(profile)}</textarea>
+    <div class="wact"><button id="pCancel">Zrušit</button><button class="btn-primary" id="pSave">Uložit</button></div></div>`;
+  dlg.hidden = false;
+  $('#pCancel').onclick = () => (dlg.hidden = true);
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.hidden = true; };
+  $('#pSave').onclick = async () => {
+    try { const r = await call('settings', { profile: $('#profTxt').value }); profile = r.profile; dlg.hidden = true; toast('Uloženo – použije se při dalším hledání a AI rozboru'); }
+    catch (e) { toast(esc(e.message), true); }
+  };
+}
+$('#profileBtn').onclick = openProfile;
+
+// ---------- třídírna: nové nálezy hlídače, rozhodování jako v Tinderu ----------
+function renderInboxBtn() {
+  const b = $('#inboxBtn');
+  b.querySelector('b').textContent = inboxCount || '';
+  b.classList.toggle('has', inboxCount > 0);
+}
+const S = { list: [], i: 0, undo: [], map: null, marker: null, photo: 0 };
+async function openSorter() {
+  $('#sorter').hidden = false;
+  document.body.classList.add('sorting');
+  $('#sCard').innerHTML = '<div class="s-empty"><span class="spin"></span> Načítám nálezy…</div>';
+  try { S.list = await call('inbox'); } catch (e) { S.list = []; toast(esc(e.message), true); }
+  // nejdřív to, co AI hodnotí nejlépe; odložené až na konec
+  S.list.sort((a, b) => !!a.later - !!b.later || (b.ai?.score ?? 5.5) - (a.ai?.score ?? 5.5) || String(b.foundAt).localeCompare(String(a.foundAt)));
+  S.i = 0; drawCard();
+}
+function closeSorter() {
+  $('#sorter').hidden = true; document.body.classList.remove('sorting');
+  inboxCount = S.list.length - S.i; renderInboxBtn();
+}
+function cardFacts(c) {
+  const d = c.land || {}, out = [];
+  const z = score.ZONING[d.zoning];
+  if (c.landArea) out.push(['Pozemek', `${c.landArea.toLocaleString('cs')} m²`]);
+  if (c.area) out.push(['Užitná plocha', `${c.area.toLocaleString('cs')} m²`]);
+  if (z) out.push(['Stavba', z[0], d.zoning === 'ne' ? 'bad' : d.zoning === 'omezeně' ? 'meh' : 'ok']);
+  if (d.view) out.push(['Voda', d.view + (d.waterNote ? ` – ${d.waterNote}` : ''), d.view === 'výhled' || d.view === 'u vody' ? 'ok' : '']);
+  if (d.flood != null) out.push(['Záplavy (odhad)', d.floodNote || (d.flood >= 0.5 ? 'riziko' : 'malé riziko'), d.flood >= 0.7 ? 'bad' : d.flood >= 0.4 ? 'meh' : 'ok']);
+  if (d.praha) out.push(['Praha / Plzeň', `~${d.praha} / ~${d.plzen} min`]);
+  if (d.utilities) out.push(['Sítě', d.utilities]);
+  if (d.roadNote) out.push(['Okolí', d.roadNote + (d.rail ? ' · trať v údolí' : ''), d.road >= 0.5 ? 'meh' : '']);
+  if (d.infraNote) out.push(['Plány', d.infraNote, 'meh']);
+  return out;
+}
+function drawCard() {
+  const c = S.list[S.i], box = $('#sCard');
+  $('#sCount').textContent = S.list.length > S.i ? `zbývá ${S.list.length - S.i}` : '';
+  $('#sUndo').disabled = !S.undo.length;
+  inboxCount = S.list.length - S.i; renderInboxBtn();
+  if (!c) {
+    box.innerHTML = `<div class="s-empty"><b>Hotovo, vše roztříděno</b><span>Nové nálezy přidá týdenní hlídač. Můžete také nahrát soubor s nálezy (tlačítko nahoře).</span><button class="btn-primary" id="sDone">Zpět na mapu</button></div>`;
+    $('#sDone').onclick = closeSorter;
+    return;
+  }
+  S.photo = 0;
+  const imgs = c.images || [], ai = c.ai;
+  const fake = { ...c, features: { type: Scrape.detectFeatures({ ...c, params: {} }).type, deal: c.deal } };
+  box.innerHTML = `
+    <div class="s-media ${imgs.length ? '' : 'nomedia'}">
+      ${imgs.length ? `<img src="${esc(imgs[0])}" alt="" referrerpolicy="no-referrer" draggable="false"><div class="s-dots">${imgs.slice(0, 12).map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
+      <div id="sMap" class="s-map"></div>
+      <span class="s-stamp yes">ULOŽIT</span><span class="s-stamp no">ZAHODIT</span><span class="s-stamp super">PROHLÍDKA</span>
+      <div class="s-badges"><span>${esc(fake.features.type)}${isRent(c) ? ' · pronájem' : ''}</span>${c.later ? '<span>odložené</span>' : ''}</div>
+    </div>
+    <div class="s-body">
+      <div class="s-src">${esc(c.source || '')} · nalezeno ${esc(c.foundAt || '')}</div>
+      <h2>${esc(c.title)}</h2>
+      <div class="s-price">${fmtListPrice(c)}</div>
+      <div class="s-place">${ICON.pin} ${esc(c.address || c.city || 'poloha neuvedena')}</div>
+      <div class="s-ai">${ai ? aiBlock(ai) : `<div class="ai-box empty"><div><b>AI zatím nehodnotila</b><span>Claude ho ohodnotí při pondělním hledání (${nextMonday()}), pokud ho do té doby neroztřídíte.</span></div></div>`}</div>
+      <dl class="s-facts">${cardFacts(c).map(([k, v, cls]) => `<div class="${cls || ''}"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+      ${c.description ? `<details class="s-desc"><summary>Text inzerátu</summary><p>${esc(c.description)}</p></details>` : ''}
+      <a class="s-link" href="${esc(c.url)}" target="_blank" rel="noopener">${ICON.ext} Otevřít inzerát</a>
+    </div>`;
+  // mapa: bez fotek je hlavním obrázkem letecký snímek
+  if (S.map) { S.map.remove(); S.map = null; }
+  if (c.lat) {
+    S.map = L.map('sMap', { zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, keyboard: false })
+      .setView([c.lat, c.lng], imgs.length ? 10 : 14);
+    L.tileLayer(imgs.length ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png' : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(S.map);
+    if (!imgs.length) waterLayer.getLayers().forEach((t) => L.tileLayer(t._url, t.options).addTo(S.map));
+    L.marker([c.lat, c.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${kindOf(fake)}">${fmtPinPrice(c)}</div>`, iconSize: [0, 0] }) }).addTo(S.map);
+    setTimeout(() => S.map?.invalidateSize(), 50);
+  } else $('#sMap').remove();
+  const img = $('.s-media img', box);
+  if (img) {
+    img.onerror = () => { img.remove(); $('.s-media', box).classList.add('nomedia'); };
+    img.onclick = (e) => { // klik vpravo/vlevo na fotce = další/předchozí
+      if (S.dragged) return (S.dragged = false);
+      S.photo = (S.photo + (e.offsetX > img.clientWidth / 2 ? 1 : -1) + imgs.length) % imgs.length;
+      img.src = imgs[S.photo];
+      box.querySelectorAll('.s-dots i').forEach((d, i) => d.classList.toggle('on', i === S.photo));
+    };
+  }
+  box.style.transform = ''; box.className = 's-card';
+}
+async function decide(action, extra = {}) {
+  const c = S.list[S.i];
+  if (!c || S.busy) return;
+  S.busy = true;
+  const box = $('#sCard');
+  box.classList.add('fly-' + (action === 'save' ? (extra.status === 'prohlídka' ? 'up' : 'right') : action === 'reject' ? 'left' : 'down'));
+  try {
+    const r = await call('decide', { id: c.id, action, ...extra });
+    if (action === 'save') { upsert(r); toast(`Uloženo na mapu${r.geo?.status === 'pending' ? ' – analyzuji okolí' : ''}`, false, 1800); }
+    if (action === 'later') S.list.push({ ...c, later: true });
+    S.undo.push({ c, action });
+    await new Promise((r) => setTimeout(r, 180));
+    S.i++;
+  } catch (e) { toast(esc(e.message), true); }
+  S.busy = false;
+  drawCard();
+}
+async function undoLast() {
+  const u = S.undo.pop();
+  if (!u) return;
+  if (u.action === 'save') { toast('Uložený inzerát je na mapě – smazat ho můžete tam.', false, 4000); return drawCard(); }
+  try {
+    if (u.action === 'reject') await call('decide', { id: u.c.id, action: 'undo' });
+    if (u.action === 'later') S.list.pop();
+    S.i--; S.list[S.i] = u.c;
+  } catch (e) { toast(esc(e.message), true); }
+  drawCard();
+}
+// tažení karty prstem nebo myší: doprava uložit, doleva zahodit, nahoru na prohlídku
+(() => {
+  const box = $('#sCard');
+  let x0 = null, y0 = 0, dx = 0, dy = 0;
+  box.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest('.s-media') || S.busy) return; // táhne se za fotku/mapu, text pod ní se normálně posouvá
+    x0 = e.clientX; y0 = e.clientY; dx = dy = 0; box.setPointerCapture(e.pointerId); box.classList.add('drag');
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (x0 == null) return;
+    dx = e.clientX - x0; dy = e.clientY - y0;
+    box.style.transform = `translate(${dx}px, ${Math.min(dy, 40)}px) rotate(${dx / 18}deg)`;
+    box.dataset.hint = dy < -90 && Math.abs(dx) < 90 ? 'super' : dx > 60 ? 'yes' : dx < -60 ? 'no' : '';
+  });
+  const end = () => {
+    if (x0 == null) return;
+    x0 = null; box.classList.remove('drag'); delete box.dataset.hint;
+    S.dragged = Math.abs(dx) + Math.abs(dy) > 8;
+    if (dy < -110 && Math.abs(dx) < 110) return decide('save', { status: 'prohlídka', rating: 4 });
+    if (dx > 110) return decide('save');
+    if (dx < -110) return decide('reject');
+    box.style.transform = '';
+  };
+  box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+})();
+$('#inboxBtn').onclick = openSorter;
+$('#sClose').onclick = closeSorter;
+$('#sNo').onclick = () => decide('reject');
+$('#sYes').onclick = () => decide('save');
+$('#sSuper').onclick = () => decide('save', { status: 'prohlídka', rating: 4 });
+$('#sLater').onclick = () => decide('later');
+$('#sUndo').onclick = undoLast;
+document.addEventListener('keydown', (e) => {
+  if ($('#sorter').hidden || e.target.closest('input, textarea, select')) return;
+  const k = { ArrowLeft: () => decide('reject'), ArrowRight: () => decide('save'), ArrowUp: () => decide('save', { status: 'prohlídka', rating: 4 }),
+    ArrowDown: () => decide('later'), Backspace: undoLast, z: undoLast, Escape: closeSorter, ' ': () => $('.s-media img')?.click() }[e.key];
+  if (k) { e.preventDefault(); k(); }
+});
+// ruční import: výsledky starého hlídače (data.json) nebo soubor od nového
+$('#sImport').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const cands = Inbox.parse(JSON.parse(await f.text()));
+    if (!cands.length) throw new Error('V souboru nejsou žádné nabídky');
+    const r = await call('ingest', { candidates: cands });
+    const sk = Object.entries(r.skipped).map(([k, n]) => `${n}× ${k}`).join(', ');
+    toast(`Přidáno ${r.added} nových nálezů${sk ? ` (přeskočeno: ${sk})` : ''}`, false, 6000);
+    openSorter();
+  } catch (err) { toast('Import selhal: ' + esc(err.message), true, 6000); }
+};
 
 initFilters();
 load().then(() => {
