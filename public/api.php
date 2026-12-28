@@ -270,6 +270,10 @@ switch ($a) {
     foreach (jread('listings', []) as $l) if ($l['id'] === ($_GET['id'] ?? '')) out($l['geo']['water']['features'] ?? []);
     fail('Nenalezeno', 404);
 
+  case 'dams': // obrysy přehrad; přímo je stáhnout nejde, hosting soubory .json blokuje (403)
+    $d = json_decode((string)@file_get_contents(__DIR__ . '/nadrze.json'), true);
+    $d ? out($d, 200, 'public, max-age=86400') : out(['error' => 'Chybí soubor nadrze.json'], 404);
+
   case 'thumb':
     $f = (string)($_GET['f'] ?? ''); $w = (int)($_GET['w'] ?? 0);
     if (!preg_match('~^[a-f0-9]{10}/\d{2}\.(jpg|png|webp)$~', $f) || !in_array($w, THUMB_WIDTHS, true) || !is_file(IMG . "/$f")) fail('Nenalezeno', 404);

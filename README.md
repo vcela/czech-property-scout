@@ -68,7 +68,7 @@ Test výpočtů (hodnocení, rozpoznání vybavení, geometrie): `node test.js`
 public/
   index.html, app.js, style.css   rozhraní (Leaflet mapa)
   scrape.js                        čtení inzerátů z realitních webů
-  dams.js, nadrze.json             přehrady: obrysy břehů a výpočet vzdálenosti
+  dams.js, nadrze.json             přehrady: obrysy břehů a výpočet vzdálenosti (obrysy posílá `api.php?a=dams`, hosting blokuje .json)
   geo.js                           analýza okolí (voda, záplavy, doprava, obchody)
   reach.js                         mapa „Kde je dobré spojení“
   score.js                         automatické hodnocení 0–100

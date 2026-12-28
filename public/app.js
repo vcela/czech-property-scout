@@ -289,7 +289,10 @@ const damDist = () => +state.f.damDist || 2000;
 const damOf = (l) => (state.f.dam && state.f.dam !== 'any' ? l.dams?.find((d) => d.id === state.f.dam) : l.dams?.[0]);
 const fmtShore = (m) => (m < 15 ? 'přímo u vody' : fmtDist(m));
 async function loadDams() {
-  dams = await fetch('nadrze.json').then((r) => r.json()).catch(() => []);
+  dams = await fetch('api.php?a=dams').then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  // bez dat o přehradách filtr schovat a vypnout, jinak by skryl všechny nemovitosti
+  $('.dams').hidden = !dams.length;
+  if (!dams.length) state.f.dam = '';
   listings.forEach(prepare);
 }
 function drawDamStrip() {
