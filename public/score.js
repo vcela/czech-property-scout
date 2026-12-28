@@ -5,7 +5,7 @@
 (function (root) {
   // klíč, popis, výchozí váha, srážka?, pro koho: h = domy/chaty/byty, p = pozemky (bez údaje = obojí)
   const CRITERIA = [
-    ['water', 'Voda v okolí', 15], ['river', 'Řeka / větší voda', 5], ['flood', 'Záplavy (srážka)', 25, true],
+    ['water', 'Voda v okolí', 15], ['river', 'Řeka / větší voda', 5], ['dam', 'Přehrada v okolí', 0], ['flood', 'Záplavy (srážka)', 25, true],
     ['pubPraha', 'Praha vlakem/busem', 15], ['pubPlzen', 'Plzeň vlakem/busem', 10],
     ['carPraha', 'Praha autem', 5], ['carPlzen', 'Plzeň autem', 5],
     ['signal', 'Signál mobilu (nejlepší operátor, 4G)', 8], ['train', 'Vlak blízko', 8], ['bus', 'Autobus blízko', 5], ['shop', 'Supermarket', 5],
@@ -40,6 +40,7 @@
     const add = (key, value, fr) => {
       const [, label, , penalty] = CRITERIA.find((c) => c[0] === key);
       const w = W[key] || 0;
+      if (!w) return; // nulová váha = kritérium se nepočítá ani neukazuje
       rows.push({ key, label: label.replace(' (srážka)', ''), value, pts: fr == null ? null : Math.round((penalty ? -fr : fr) * w * 10) / 10, max: penalty ? 0 : w, penalty: !!penalty });
     };
     const pub = (k) => Math.min(g.transit?.[k]?.train?.total ?? Infinity, g.transit?.[k]?.bus?.total ?? Infinity);
@@ -47,6 +48,8 @@
     const w = g.water?.nearest, r = g.water?.river;
     add('water', w ? `${w.kind} ${dist(w.dist)}` : null, w ? frac(w.dist, [[200, 1], [500, 0.8], [1000, 0.53], [2000, 0.27]]) : null);
     add('river', r ? `${r.name || r.kind} ${dist(r.dist)}` : null, r ? frac(r.dist, [[500, 1], [1500, 0.6], [3000, 0.2]]) : null);
+    const dam = l.dams?.[0]; // l.dams doplňuje prohlížeč (dams.js); prázdné pole = žádná přehrada do 20 km
+    add('dam', dam ? `${dam.name} ${dist(dam.dist)}` : l.dams ? 'žádná do 20 km' : null, dam ? frac(dam.dist, [[300, 1], [1000, 0.8], [2000, 0.5], [5000, 0.2]]) : l.dams ? 0 : null);
     const fl = g.flood;
     if (fl) {
       const z = fl.inside || [];

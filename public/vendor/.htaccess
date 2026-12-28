@@ -1,0 +1,6 @@
+# Knihovny a písma se nemění → prohlížeč se na ně rok neptá (při výměně verze přejmenujte složku)
+<IfModule mod_headers.c>
+  <FilesMatch "\.(js|css|woff2|png)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+</IfModule>

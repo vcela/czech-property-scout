@@ -15,6 +15,7 @@ Vložíte odkaz na inzerát a aplikace načte údaje a fotky a vyhodnotí okolí
   - vzdálenost k nejbližší vodě a k řece,
   - mapa se zvýrazněnými potoky a rybníky (ČÚZK ZABAGED),
   - oficiální záplavová území Q5–Q500.
+- **Přehrady:** nahoře vyberete přehradu a vzdálenost od břehu; seznam i mapa ukážou jen nemovitosti v tom pásu. Je tu 63 nádrží v ČR, u vodárenských je upozornění na zákaz koupání. Počítá se vzdušnou čarou ke břehu a ve „Vahách“ se dá přehradě přidat vliv na body (výchozí 0).
 - **Doprava:**
   - nejbližší vlak a autobus i s čísly linek,
   - cesta do centra Prahy a Plzně autem, vlakem a autobusem podle skutečných jízdních řádů,
@@ -35,7 +36,7 @@ Vložíte odkaz na inzerát a aplikace načte údaje a fotky a vyhodnotí okolí
 
 ## Instalace (běžný PHP hosting)
 
-Potřebujete PHP 8.1+ s rozšířením `curl` a funkcí `mail()` (má je většina hostingů). Databáze ani Node.js nejsou potřeba.
+Potřebujete PHP 8.1+ s rozšířeními `curl` a `gd` (zmenšování fotek; bez něj se použijí originály) a funkcí `mail()` (má je většina hostingů). Databáze ani Node.js nejsou potřeba.
 
 1. Stáhněte repozitář a obsah složky **`public/`** nahrajte na hosting do složky, kde má aplikace běžet (např. `www/reality/`). Nahrajte i skryté soubory `.htaccess`.
 2. Na serveru zkopírujte `config.example.php` na **`config.php`** a vyplňte:
@@ -67,6 +68,7 @@ Test výpočtů (hodnocení, rozpoznání vybavení, geometrie): `node test.js`
 public/
   index.html, app.js, style.css   rozhraní (Leaflet mapa)
   scrape.js                        čtení inzerátů z realitních webů
+  dams.js, nadrze.json             přehrady: obrysy břehů a výpočet vzdálenosti
   geo.js                           analýza okolí (voda, záplavy, doprava, obchody)
   reach.js                         mapa „Kde je dobré spojení“
   score.js                         automatické hodnocení 0–100
@@ -74,7 +76,7 @@ public/
   config.example.php               šablona nastavení
   vendor/                          Leaflet (BSD-2) a písmo Montserrat Alternates (OFL) – přibalené, bez externích CDN
   storage/                         data (JSON) – neveřejné, mimo git
-  img/                             stažené fotky – mimo git
+  img/                             stažené fotky a jejich náhledy (`*.webp`, vytvoří se samy) – mimo git
 ```
 
 - Načítání inzerátů a analýza okolí běží **v prohlížeči přihlášeného vlastníka**. Server jen ukládá výsledky, stahuje fotky a přeposílá dotazy na veřejná API, protože prohlížeč sám na cizí weby nesmí (CORS). Proto stačí obyčejný hosting bez cronu a dlouho běžících procesů.
@@ -93,6 +95,8 @@ Aplikace volá veřejné služby. Při používání dodržujte jejich podmínky
 |---|---|---|
 | Mapa, voda, zastávky, obchody | [OpenStreetMap](https://www.openstreetmap.org) přes [Overpass API](https://overpass-api.de) a [Nominatim](https://nominatim.org) | ODbL; [pravidla Nominatimu](https://operations.osmfoundation.org/policies/nominatim/) |
 | Zvýrazněné vodní toky a plochy | [ČÚZK – ZABAGED](https://geoportal.cuzk.cz) | otevřená data ČÚZK |
+| Obrysy přehrad (`nadrze.json`) | VÚV T. G. Masaryka, 14 menších z OpenStreetMap | otevřená data VÚV, ODbL |
+| Letecký snímek u inzerátů bez fotky | Esri World Imagery | dle Esri |
 | Záplavová území, vodní útvary | [VÚV T. G. Masaryka](https://www.vuv.cz) | otevřená data VÚV |
 | Zastávky a linky PID | [PID – otevřená data](https://pid.cz/o-systemu/opendata/) | dle podmínek PID |
 | Cesta vlakem/autobusem, mapa spojení | [Transitous](https://transitous.org) (komunitní, MOTIS) | [pravidla používání](https://transitous.org/doc/) |

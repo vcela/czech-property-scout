@@ -12,10 +12,10 @@ const COOKIE = 'rm_s';
 const UA_BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36';
 const UA_APP = 'reality-mapa/1.0 (osobni aplikace)';
 
-function out($data, int $code = 200): never {
+function out($data, int $code = 200, string $cache = 'no-store'): never {
   http_response_code($code);
   header('Content-Type: application/json; charset=utf-8');
-  header('Cache-Control: no-store');
+  header('Cache-Control: ' . $cache);
   echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
   exit;
 }
@@ -111,6 +111,31 @@ function download_images(string $id, array $urls, string $referer): array {
     $out[] = "img/$id/$name";
   }
   return $out;
+}
+
+// --- zmenšené náhledy: vzniknou při prvním zobrazení a uloží se vedle originálu (img/<id>/00.jpg.400.webp) ---
+const THUMB_WIDTHS = [160, 400, 960];
+function make_thumb(string $src, string $dst, int $w): bool {
+  if (!function_exists('imagewebp')) return false;
+  $i = @getimagesize($src);
+  if (!$i || $i[0] * $i[1] > 40e6) return false; // obří fotka by vyčerpala paměť hostingu
+  @ini_set('memory_limit', '384M');
+  $im = @imagecreatefromstring((string)file_get_contents($src));
+  if (!$im) return false;
+  if ($i[2] === IMAGETYPE_JPEG && function_exists('exif_read_data')) {
+    $deg = [3 => 180, 6 => -90, 8 => 90][(int)((@exif_read_data($src) ?: [])['Orientation'] ?? 1)] ?? 0;
+    if ($deg) $im = imagerotate($im, $deg, 0);
+  }
+  if (imagesx($im) > $w) $im = imagescale($im, $w);
+  imagepalettetotruecolor($im);
+  $tmp = $dst . '.' . bin2hex(random_bytes(4)); // souběžný požadavek nesmí přečíst napůl zapsaný soubor
+  if (!@imagewebp($im, $tmp, 74) || !filesize($tmp)) { @unlink($tmp); return false; }
+  return rename($tmp, $dst);
+}
+// do prohlížeče jen to, co rozhraní potřebuje: obrysy vod tvořily 90 % dat, načítají se až s detailem (a=water)
+function slim(array $l): array {
+  unset($l['images'], $l['geo']['water']['features']);
+  return $l;
 }
 
 function body(): array { return json_decode((string)file_get_contents('php://input'), true) ?? []; }
@@ -233,7 +258,28 @@ function apply_ai(array &$x, array $r): void {
 // =====================================================================
 $a = $_GET['a'] ?? '';
 switch ($a) {
-  case 'list': out(jread('listings', []));
+  case 'list':
+    $f = ST . '/listings.json';
+    $etag = 'W/"' . (is_file($f) ? md5_file($f) : '0') . '-2"'; // číslo na konci zvýšit při změně slim()
+    header('ETag: ' . $etag);
+    header('Cache-Control: private, no-cache');
+    if (str_contains($_SERVER['HTTP_IF_NONE_MATCH'] ?? '', trim($etag, 'W/'))) { http_response_code(304); exit; }
+    out(array_map('slim', jread('listings', [])), 200, 'private, no-cache');
+
+  case 'water': // obrysy vod jednoho inzerátu pro mapu
+    foreach (jread('listings', []) as $l) if ($l['id'] === ($_GET['id'] ?? '')) out($l['geo']['water']['features'] ?? []);
+    fail('Nenalezeno', 404);
+
+  case 'thumb':
+    $f = (string)($_GET['f'] ?? ''); $w = (int)($_GET['w'] ?? 0);
+    if (!preg_match('~^[a-f0-9]{10}/\d{2}\.(jpg|png|webp)$~', $f) || !in_array($w, THUMB_WIDTHS, true) || !is_file(IMG . "/$f")) fail('Nenalezeno', 404);
+    $t = IMG . "/$f.$w.webp";
+    if (!is_file($t) && !make_thumb(IMG . "/$f", $t, $w)) { header('Cache-Control: no-store'); header("Location: img/$f"); http_response_code(302); exit; }
+    header('Content-Type: image/webp');
+    header('Content-Length: ' . filesize($t));
+    header('Cache-Control: public, max-age=31536000, immutable'); // adresa obsahuje verzi (v=), po novém stažení fotek se změní
+    readfile($t);
+    exit;
   case 'pid': // zmenšený seznam zastávek PID; vytvoří ho prohlížeč vlastníka při první analýze (a obnoví po 30 dnech)
     if ($_SERVER['REQUEST_METHOD'] === 'POST') { require_owner(); $d = body(); if (count($d) < 100) fail('Neplatná data'); file_put_contents(ST . '/pid-stops.json', json_encode($d, JSON_UNESCAPED_UNICODE)); out(['ok' => true]); }
     $f = ST . '/pid-stops.json';
@@ -344,11 +390,12 @@ switch ($a) {
     if ($dup) fail('Tento inzerát už máte uložený', 409, ['id' => $dup]);
     $id = substr(sha1($url), 0, 10);
     $data['imagesLocal'] = download_images($id, (array)($data['images'] ?? []), $url);
+    $data['imgV'] = time();
     $l = array_merge($data, ['id' => $id, 'url' => $url, 'addedAt' => date('c'), 'updatedAt' => date('c'), 'rating' => 0, 'status' => 'nový', 'note' => '',
       'geo' => ['status' => !empty($data['lat']) ? 'pending' : 'nopos']]);
     backup();
     jupdate('listings', [], function (&$list) use ($l) { array_unshift($list, $l); });
-    out($l, 201);
+    out(slim($l), 201);
 
   case 'update': // úpravy od vlastníka: hodnocení, stav, poznámka, opravy vybavení, poloha, výsledek analýzy, znovu načtený inzerát
     require_owner();
@@ -358,11 +405,14 @@ switch ($a) {
     if (isset($p['images'])) {
       $ref = ''; foreach (jread('listings', []) as $x) if ($x['id'] === $id) $ref = $x['url'];
       $p['imagesLocal'] = download_images($id, (array)$p['images'], $ref);
+      $p['imgV'] = time();
     }
     $res = jupdate('listings', [], function (&$list) use ($id, $p) {
       foreach ($list as &$l) {
         if ($l['id'] !== $id) continue;
         $keep = ['manualPosition' => $l['manualPosition'] ?? null, 'featureOverrides' => $l['featureOverrides'] ?? null];
+        // prohlížeč obrysy vod nedostává, takže je ani nevrací → nepřepsat je prázdnem
+        if (isset($p['geo']['water']) && !array_key_exists('features', $p['geo']['water']) && isset($l['geo']['water']['features'])) $p['geo']['water']['features'] = $l['geo']['water']['features'];
         foreach ($p as $k => $v) if (!in_array($k, ['id', 'url', 'addedAt', 'features', 'featureOverrides'], true)) $l[$k] = $v;
         if (isset($p['features'])) $l['featureOverrides'] = array_merge($keep['featureOverrides'] ?? [], $p['features']);
         if (isset($p['lat'], $p['manual'])) { $l['manualPosition'] = ['lat' => $p['lat'], 'lng' => $p['lng'], 'locPrecision' => 'ručně']; $l['locPrecision'] = 'ručně'; unset($l['manual']); }
@@ -375,7 +425,7 @@ switch ($a) {
       }
       return null;
     });
-    $res ? out($res) : fail('Inzerát nenalezen', 404);
+    $res ? out(slim($res)) : fail('Inzerát nenalezen', 404);
 
   case 'delete':
     require_owner();
@@ -443,16 +493,16 @@ switch ($a) {
       jupdate('rejected', [], function (&$r) use ($c) { $r[$c['url']] = $c + ['rejectedAt' => date('c')]; });
       out(['ok' => true]);
     }
-    foreach (jread('listings', []) as $x) if ($x['url'] === $c['url']) out($x);
+    foreach (jread('listings', []) as $x) if ($x['url'] === $c['url']) out(slim($x));
     $images = $c['images'] ?? [];
     unset($c['later']);
     $l = array_merge($c, ['params' => ['water' => [], 'electricity' => [], 'sewer' => [], 'gas' => [], 'heating' => []],
-      'imagesLocal' => download_images($c['id'], $images, $c['url']), 'addedAt' => date('c'), 'updatedAt' => date('c'),
+      'imagesLocal' => download_images($c['id'], $images, $c['url']), 'imgV' => time(), 'addedAt' => date('c'), 'updatedAt' => date('c'),
       'rating' => max(0, min(5, (int)($b['rating'] ?? 0))), 'status' => isset(STATUSES[$b['status'] ?? '']) ? $b['status'] : 'zajímavý', 'note' => '',
       'geo' => ['status' => $c['lat'] ? 'pending' : 'nopos']]);
     backup();
     jupdate('listings', [], function (&$list) use ($l) { array_unshift($list, $l); });
-    out($l, 201);
+    out(slim($l), 201);
 
   case 'ai': // vlastník zařadí (nebo vyřadí) inzerát do fronty na AI rozbor; rozbor udělá pondělní úloha Claude
     require_owner();
@@ -462,7 +512,7 @@ switch ($a) {
       foreach ($list as &$x) if ($x['id'] === $id) { if ($on) $x['aiQueued'] = date('c'); else unset($x['aiQueued']); return $x; }
       return null;
     });
-    $res ? out($res) : fail('Nenalezeno', 404);
+    $res ? out(slim($res)) : fail('Nenalezeno', 404);
 
   case 'ai_queue': // pro úlohu Claude: co čeká na rozbor (zařazené inzeráty + nálezy ve třídírně bez hodnocení)
     if (!check_key()) fail('Neplatný klíč', 403);

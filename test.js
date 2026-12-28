@@ -69,4 +69,15 @@ const w = Inbox.fromWatcher({ id: 'ID01', kind: 'pronájem', title: 'Pronájem p
 assert.equal(w.deal, 'pronájem'); assert.equal(w.price, 5000); assert.equal(w.lng, 14.3); assert.equal(w.land.zoning, 'mobil'); assert.equal(w.land.infraNote, '');
 assert.equal(detectFeatures({ ...w, params: {} }).type, 'Pozemek');
 assert.equal(Inbox.parse([{ kind: 'tip', legal: 'omezeně', url: 'https://x.cz' }, { url: 'https://y.cz/a', title: 'nový formát' }]).length, 1);
+// přehrady: vzdálenost ke břehu, bod na hladině = 0, daleko od vody nic
+const Dams = require('./public/dams');
+const nadrze = require('./public/nadrze.json');
+{ const d = Dams.near(49.70779, 14.29871, nadrze); assert.equal(d[0].id, 'slapy'); assert(Math.abs(d[0].dist - 216) < 25, 'Županovice–Slapy ' + d[0].dist); }
+assert.equal(Dams.near(49.79, 13.12, [{ id: 'x', name: 'x', rings: [[[49.78, 13.11], [49.8, 13.11], [49.8, 13.13], [49.78, 13.13], [49.78, 13.11]]] }])[0].dist, 0);
+assert.equal(Dams.near(50.0833, 14.4213, nadrze, 3000).length, 0);
+assert.equal(new Set(nadrze.map((d) => d.id)).size, nadrze.length, 'id přehrad jsou jedinečná');
+assert(nadrze.every((d) => d.rings.length && d.ha > 5 && /^M[\d.]/.test(Dams.shape(d))), 'každá přehrada má obrys');
+// přehrada má výchozí váhu 0: body se nezmění, dokud si ji uživatel nezapne
+{ const byDam = { ...ideal, dams: [{ name: 'Slapy', dist: 100 }] }; assert.equal(score(byDam).total, 100); assert(!score(byDam).rows.some((x) => x.key === 'dam'));
+  assert.equal(score(byDam, { dam: 20 }).rows.find((x) => x.key === 'dam').pts, 20); assert.equal(score({ ...ideal, dams: [] }, { dam: 20 }).rows.find((x) => x.key === 'dam').pts, 0); }
 console.log('OK – všechny kontroly prošly');

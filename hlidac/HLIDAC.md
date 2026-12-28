@@ -38,6 +38,8 @@ Projdi aspoň tyto zdroje, a to novinky z posledních zhruba 14 dní:
   v `<script id="__NEXT_DATA__">`.
 - **Bezrealitky.cz**, **reality.idnes.cz**, **reality.bazos.cz** (hesla „pozemek u vody“, „mobilheim“,
   „chata Berounka“, „chata Sázava“ a podobně), **Realingo.cz**.
+- Zvlášť projdi okolí přehrad (Slapy, Orlík, Hracholusky, Kamýk, Štěchovice, Vrané, Klabava): hesla „přehrada“,
+  „u přehrady“ a názvy obcí na břehu. Vzdálenost ke břehu web spočítá sám.
 - U pozemků k pronájmu hledej hlavně ty, kde inzerát výslovně povoluje mobilheim nebo karavan.
 
 Stránky stahuj přes `curl` s běžnou hlavičkou prohlížeče (`-A "Mozilla/5.0 …"`), s pauzou
